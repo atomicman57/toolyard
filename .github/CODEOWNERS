@@ -10,20 +10,24 @@
 /packages/vault/           @atomicman57
 
 # OAuth, tokens and human approvals: any file or folder at any depth
-# (CODEOWNERS globs are case-sensitive, so each casing is listed)
+# CODEOWNERS globs are case-sensitive, so each common casing is listed.
 *oauth*                    @atomicman57
 *OAuth*                    @atomicman57
 *Oauth*                    @atomicman57
+*oAuth*                    @atomicman57
+*OAUTH*                    @atomicman57
 *approv*                   @atomicman57
 *Approv*                   @atomicman57
+*APPROV*                   @atomicman57
 *token*                    @atomicman57
 *Token*                    @atomicman57
+*TOKEN*                    @atomicman57
 
 # Architecture decisions and threat model
 /docs/adr/                 @atomicman57
 
 # Supply chain
-/package.json              @atomicman57
+package.json               @atomicman57
 /pnpm-lock.yaml            @atomicman57
 /pnpm-workspace.yaml       @atomicman57
 /.npmrc                    @atomicman57
