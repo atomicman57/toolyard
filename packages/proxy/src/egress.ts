@@ -15,6 +15,7 @@ export function outboundUrl(value: string): URL {
     url.username ||
     url.password ||
     url.hash ||
+    value.includes("#") ||
     (url.port && url.port !== "443") ||
     !host.includes(".") ||
     /(^|\.)(localhost|lan|corp|local|internal|home\.arpa)$/.test(host) ||

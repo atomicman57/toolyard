@@ -243,9 +243,6 @@ importers:
 
   apps/gateway:
     dependencies:
-      '@modelcontextprotocol/core':
-        specifier: 2.4.0
-        version: 2.4.0
       '@modelcontextprotocol/server':
         specifier: 2.4.0
         version: 2.4.0
@@ -302,9 +299,6 @@ importers:
   packages/proxy:
     dependencies:
       '@modelcontextprotocol/client':
-        specifier: 2.4.0
-        version: 2.4.0
-      '@modelcontextprotocol/core':
         specifier: 2.4.0
         version: 2.4.0
       ipaddr.js:
