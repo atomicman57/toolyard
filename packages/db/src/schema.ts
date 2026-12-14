@@ -72,6 +72,7 @@ export const secrets = sqliteTable(
     keyVersion: integer("key_version").notNull(),
     expiresAt: integer("expires_at"),
     updatedAt: integer("updated_at").notNull(),
+    rotatedAt: integer("rotated_at"),
   },
   (t) => [
     primaryKey({ columns: [t.workspaceId, t.serverId, t.field] }),
@@ -80,6 +81,9 @@ export const secrets = sqliteTable(
       foreignColumns: [servers.workspaceId, servers.id],
     }).onDelete("cascade"),
     check("secrets_key_version", sql`${t.keyVersion} > 0`),
+    check("secrets_iv_length", sql`length(${t.iv}) = 12`),
+    check("secrets_wrap_iv_length", sql`length(${t.wrapIv}) = 12`),
+    check("secrets_wrapped_dek_length", sql`length(${t.wrappedDek}) = 48`),
   ],
 );
 

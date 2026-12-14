@@ -1,94 +1,9 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "98dfa041-c6e0-4c72-9a35-d6f61b27c860",
+  "id": "14026df9-6a17-4dba-8d10-480bc6d3a393",
   "prevId": "da7ee37a-9316-4333-9d7c-03a8413f4c7b",
   "tables": {
-    "agents": {
-      "name": "agents",
-      "columns": {
-        "workspace_id": {
-          "name": "workspace_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "key_hash": {
-          "name": "key_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "key_prefix": {
-          "name": "key_prefix",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "revoked_at": {
-          "name": "revoked_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "agents_workspace_id_key_hash_unique": {
-          "name": "agents_workspace_id_key_hash_unique",
-          "columns": ["workspace_id", "key_hash"],
-          "isUnique": true
-        }
-      },
-      "foreignKeys": {
-        "agents_workspace_id_workspaces_id_fk": {
-          "name": "agents_workspace_id_workspaces_id_fk",
-          "tableFrom": "agents",
-          "tableTo": "workspaces",
-          "columnsFrom": ["workspace_id"],
-          "columnsTo": ["id"],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "agents_workspace_id_id_pk": {
-          "columns": ["workspace_id", "id"],
-          "name": "agents_workspace_id_id_pk"
-        }
-      },
-      "uniqueConstraints": {},
-      "checkConstraints": {
-        "agents_hash": {
-          "name": "agents_hash",
-          "value": "length(\"agents\".\"key_hash\") = 64 and \"agents\".\"key_hash\" not glob '*[^0-9a-f]*'"
-        }
-      }
-    },
     "secrets": {
       "name": "secrets",
       "columns": {
@@ -161,6 +76,13 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
+        },
+        "rotated_at": {
+          "name": "rotated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         }
       },
       "indexes": {},
@@ -186,6 +108,18 @@
         "secrets_key_version": {
           "name": "secrets_key_version",
           "value": "\"secrets\".\"key_version\" > 0"
+        },
+        "secrets_iv_length": {
+          "name": "secrets_iv_length",
+          "value": "length(\"secrets\".\"iv\") = 12"
+        },
+        "secrets_wrap_iv_length": {
+          "name": "secrets_wrap_iv_length",
+          "value": "length(\"secrets\".\"wrap_iv\") = 12"
+        },
+        "secrets_wrapped_dek_length": {
+          "name": "secrets_wrapped_dek_length",
+          "value": "length(\"secrets\".\"wrapped_dek\") = 48"
         }
       }
     },

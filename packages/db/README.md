@@ -17,3 +17,15 @@ a refreshed credential. Retain old KEKs until migration and verification complet
 
 See [ADR-0002](../../docs/adr/0002-cloudflare-hosting-and-d1.md). Future features add
 their own tables and scoped operations in incremental migrations.
+
+Workspace names must contain non-whitespace text and be at most 128 characters.
+HTTP URLs require HTTPS, no embedded credentials, and a public host. Literal
+private, loopback, link-local and reserved addresses and local hostnames are
+rejected. This lexical check does not resolve DNS: the future outbound transport
+must enforce resolved-address checks on every connection/redirect to prevent DNS
+rebinding. The import guard cannot detect aliased/computed imports or raw D1 bindings.
+
+Migration 0001 was generated with Drizzle, then its copy SELECT was corrected
+to initialize the new `rotated_at` column as NULL (the old table has no such
+column). Existing rows must satisfy the new envelope length constraints; invalid
+rows fail migration rather than being silently discarded.
