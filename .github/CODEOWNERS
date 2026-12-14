@@ -1,0 +1,21 @@
+# Changes to security-sensitive areas need review from the owner.
+# Later rules take precedence; keep the catch-alls first.
+
+# Policy engine and shared core
+/packages/core/            @atomicman57
+
+# Credential vault (upstream OAuth tokens, envelope encryption)
+/packages/vault/           @atomicman57
+
+# Agent and upstream OAuth (any oauth module or folder)
+**/oauth/                  @atomicman57
+**/oauth*.ts               @atomicman57
+
+# Human approval flow (ApprovalDO, approval policies)
+**/approval/               @atomicman57
+**/approvals/              @atomicman57
+**/approval*.ts            @atomicman57
+
+# Security policy and repository automation
+/SECURITY.md               @atomicman57
+/.github/                  @atomicman57
