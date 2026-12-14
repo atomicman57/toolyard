@@ -16,6 +16,6 @@
   "license": "MIT",
   "dependencies": {
     "drizzle-orm": "0.45.4",
-    "ipaddr.js": "2.3.0"
+    "ipaddr.js": "2.5.0"
   }
 }
