@@ -9,6 +9,13 @@ import {
 
 describe("outbound admission and address-pinned transport", () => {
   it.each([
+    "https://public.example/mcp",
+    "https://8.8.8.8",
+    "https://[2606:4700:4700::1111]",
+  ])("admits public HTTPS destination %s", (value) => {
+    expect(outboundUrl(value).protocol).toBe("https:");
+  });
+  it.each([
     "http://public.example",
     "https://127.0.0.1",
     "https://2130706433",
