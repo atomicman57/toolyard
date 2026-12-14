@@ -1,0 +1,29 @@
+{
+  "name": "toolyard-workspace",
+  "private": true,
+  "version": "0.0.0",
+  "packageManager": "pnpm@12.29.0",
+  "engines": {
+    "node": "^24.0.0"
+  },
+  "scripts": {
+    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+    "lint": "biome ci . && python3 scripts/check_docs.py",
+    "format": "biome check --write .",
+    "typecheck": "turbo run typecheck && tsc --project tsconfig.json",
+    "test": "vitest run --coverage",
+    "test:watch": "vitest",
+    "audit:deps": "pnpm audit --audit-level high",
+    "build": "turbo run build"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@types/node": "24.10.1",
+    "@vitest/coverage-v8": "5.1.2",
+    "turbo": "2.11.14",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  },
+  "type": "module",
+  "license": "MIT"
+}

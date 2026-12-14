@@ -1,0 +1,11 @@
+{
+  "name": "@toolyard/config",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    "./tsconfig.json": "./tsconfig.json",
+    "./biome.json": "./biome.json"
+  },
+  "license": "MIT"
+}

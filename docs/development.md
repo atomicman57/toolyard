@@ -1,0 +1,49 @@
+# Development
+
+## Requirements and commands
+
+Use Node 24 (exact local/CI version in `.node-version`) and pnpm 12.29.0.
+Install that pnpm version with your usual package-manager provisioning method.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm check
+```
+
+`pnpm check` runs Biome lint/format checks, offline documentation-link validation,
+Turborepo package typechecks, root tooling typechecks, Vitest with V8 coverage, and TypeScript compilation to each package’s `dist/`.
+`pnpm format` applies formatting. `pnpm test:watch` starts Vitest in watch mode.
+`pnpm audit:deps` is available locally and is non-blocking in CI.
+
+All apps and packages are private placeholders with empty exports; nothing is
+published or runnable yet. Platform types are deliberately opt-in: pure core
+has neither Node nor Workers globals. Shared compiler regression tests exercise
+strict null checks, checked indexing, exact optional properties, and implicit any,
+complete return paths, explicit index-signature access, and resolved side-effect
+imports, including a valid narrowed program so a broken compiler cannot pass by rejecting
+everything. These are tooling tests, not application/security/conformance tests.
+
+Coverage reports go to `coverage/`. Package entry points have no runtime behavior; no product coverage is claimed. PR 2 must add core behavior/property tests and an
+enforced 100% branch threshold once executable core code exists.
+
+## Package boundaries and future CI
+
+The layout follows the planned apps/{gateway,dashboard,demo-servers} and
+packages/{core,db,vault,proxy,telemetry,cli,testkit,config} boundaries. Dependencies
+will be declared with `workspace:*` as implementations are introduced. Do not
+predefine the owner's PR 2/7/8 contracts without a concrete consumer.
+
+Gateway: Workers, Hono and MCP SDK; storage: D1/Drizzle; coordination: Durable
+Objects; events: Queues; dashboard: Next.js 16 via OpenNext over a service binding.
+Framework dependencies arrive in their implementation PRs, not this skeleton.
+
+CI needs no configured secrets: read-only checkout, frozen dependency install,
+local Turborepo task caching in Actions, lint/typecheck/test, coverage artifact,
+CodeQL, and a non-blocking dependency audit. CodeQL alone uses GitHub's automatic
+scoped token for security-event upload. No deploy/release workflow or resources
+exist. Add Workers integration, conformance, E2E, and security regression gates
+alongside the real features they exercise; never mark missing features as passing.
+
+`pnpm build` compiles the ten empty app/package entry points to JavaScript.
+The config package contains shared JSON only and has no compilation task.
+These build artifacts are scaffolding, not runnable products.

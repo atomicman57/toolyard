@@ -54,6 +54,10 @@ separate private owner deployment. The public demo will use fake servers only.
 See [ADR-0001](docs/adr/0001-why-toolyard.md) and [SECURITY.md](SECURITY.md).
 No performance numbers or completed-feature claims until measured and committed.
 
+## Development
+
+See [development commands and scaffold boundaries](docs/development.md).
+
 ## License
 
 [MIT](LICENSE).
