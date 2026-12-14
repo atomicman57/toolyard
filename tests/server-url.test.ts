@@ -5,6 +5,7 @@ describe("server URL admission", () => {
   it.each([
     "http://example.com",
     "https://example.com/#fragment",
+    "https://example.com/#",
     "https://x.lan",
     "https://x.corp",
     "https://user:pass@example.com",
