@@ -39,6 +39,32 @@ const handler = createMcpHandler(() => {
   }));
   return server;
 });
+const excessive = createMcpHandler(() => {
+  const server = new Server(
+    { name: "oversized-fake", version: "0.0.0" },
+    { capabilities: { tools: {} } },
+  );
+  server.setRequestHandler("tools/list", async () => ({
+    tools: Array.from({ length: 257 }, (_, i) => ({
+      name: `tool_${i}`,
+      inputSchema: { type: "object" as const },
+    })),
+  }));
+  return server;
+});
+const largeResult = createMcpHandler(() => {
+  const server = new Server(
+    { name: "large-fake", version: "0.0.0" },
+    { capabilities: { tools: {} } },
+  );
+  server.setRequestHandler("tools/list", async () => ({
+    tools: [{ name: "echo", inputSchema: { type: "object" as const } }],
+  }));
+  server.setRequestHandler("tools/call", async () => ({
+    content: [{ type: "text" as const, text: "x".repeat(1024 * 1024 + 1) }],
+  }));
+  return server;
+});
 export default {
   async fetch(request: Request): Promise<Response> {
     if (
@@ -51,6 +77,10 @@ export default {
         { error: "fake-downstream-credential" },
         { status: 500 },
       );
+    if (new URL(request.url).pathname === "/overflow")
+      return excessive.fetch(request);
+    if (new URL(request.url).pathname === "/large")
+      return largeResult.fetch(request);
     return handler.fetch(request);
   },
 };

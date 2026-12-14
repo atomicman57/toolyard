@@ -307,6 +307,9 @@ importers:
       '@modelcontextprotocol/core':
         specifier: 2.4.0
         version: 2.4.0
+      ipaddr.js:
+        specifier: 2.3.0
+        version: 2.3.0
     devDependencies:
       '@toolyard/config':
         specifier: workspace:*

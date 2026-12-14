@@ -7,19 +7,28 @@ import {
 } from "@modelcontextprotocol/server";
 import type { GatewayCore } from "@toolyard/core";
 import { repositories, type WorkspaceScope } from "@toolyard/db";
-import { type Downstream, type Tool, withDownstream } from "@toolyard/proxy";
+import {
+  type Downstream,
+  MAX_ARGUMENT_BYTES,
+  type PinnedEgress,
+  type Tool,
+  withDownstream,
+} from "@toolyard/proxy";
 import { type Keyring, vault } from "@toolyard/vault";
 import { createMcpHandler } from "agents/mcp/server";
 import { Hono } from "hono";
 
 export interface GatewayBindings {
   DB: D1Database;
+  AUTH_LIMITER: {
+    limit(input: { key: string }): Promise<{ success: boolean }>;
+  };
 }
 export interface GatewayDependencies {
   readonly scope: WorkspaceScope;
   readonly core: GatewayCore;
   readonly keyring: Keyring;
-  readonly downstreamFetch?: typeof fetch;
+  readonly egress: PinnedEgress;
 }
 interface RequestState {
   readonly agentId: string;
@@ -36,6 +45,7 @@ export async function hashApiKey(key: string): Promise<string> {
 }
 /** All executable core behavior is supplied by owner issue #2. No fallback policy. */
 export function createGateway(dependencies: GatewayDependencies) {
+  const catalogs = new Map<string, { expires: number; tools: Tool[] }>();
   const state = new AsyncLocalStorage<RequestState>();
   function current(): RequestState {
     const value = state.getStore();
@@ -89,11 +99,29 @@ export function createGateway(dependencies: GatewayDependencies) {
             request.signal,
             AbortSignal.timeout(30_000),
           ]),
-          ...(dependencies.downstreamFetch
-            ? { fetch: dependencies.downstreamFetch }
-            : {}),
+          egress: dependencies.egress,
         },
-        (remote) => operation(remote, server),
+        (remote) =>
+          operation(
+            {
+              call: (name, args) => remote.call(name, args),
+              list: async () => {
+                const key = JSON.stringify([
+                  server.id,
+                  server.url,
+                  encrypted.keyVersion,
+                  encrypted.updatedAt,
+                ]);
+                const cached = catalogs.get(key);
+                if (cached && cached.expires > Date.now()) return cached.tools;
+                const tools = await remote.list();
+                if (catalogs.size >= 64) catalogs.clear();
+                catalogs.set(key, { expires: Date.now() + 5_000, tools });
+                return tools;
+              },
+            },
+            server,
+          ),
       );
     } finally {
       bytes.fill(0);
@@ -173,9 +201,15 @@ export function createGateway(dependencies: GatewayDependencies) {
   );
   app.all("/mcp", async (context) => {
     context.header("Cache-Control", "no-store");
+    // Throttle BEFORE D1, including unknown but syntactically valid keys. Never key by
+    // attacker-controlled bearer: rotating unknown keys must not bypass this budget.
+    const limited = await context.env.AUTH_LIMITER.limit({
+      key: `auth:${dependencies.scope.workspaceId}:${context.req.header("CF-Connecting-IP") ?? "unknown"}`,
+    });
+    if (!limited.success) return context.json({ error: "rate_limited" }, 429);
     const authorization = context.req.header("Authorization");
     const match = authorization?.match(
-      /^Bearer (ty_(?:test|live)_[A-Za-z0-9_-]{43})$/,
+      /^Bearer (ty_(?:test|live)_[A-Za-z0-9_-]{43})$/i,
     );
     if (!match?.[1])
       return context.json({ error: "unauthorized" }, 401, {
@@ -188,10 +222,44 @@ export function createGateway(dependencies: GatewayDependencies) {
         "WWW-Authenticate": 'Bearer realm="toolyard"',
       });
     // TODO(#3): OAuth authentication joins here, independently of the admin session.
-    return state.run(
+    if (context.req.method === "POST") {
+      const reader = context.req.raw.clone().body?.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      if (reader) {
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          size += chunk.value.byteLength;
+          if (size > MAX_ARGUMENT_BYTES + 1024) {
+            void reader.cancel();
+            return context.json({ error: "body_too_large" }, 413);
+          }
+          chunks.push(chunk.value);
+        }
+      }
+      const bytes = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.length;
+      }
+      const body = new TextDecoder().decode(bytes);
+      try {
+        const parsed: unknown = JSON.parse(body);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+          return context.json({ error: "invalid_request" }, 400);
+      } catch {
+        return context.json({ error: "invalid_json" }, 400);
+      }
+    }
+    const response = await state.run(
       { agentId: agent.id, repo, request: context.req.raw },
       () => handler(context.req.raw, context.env, context.executionCtx),
     );
+    const headers = new Headers(response.headers);
+    headers.set("Cache-Control", "no-store");
+    return new Response(response.body, { status: response.status, headers });
   });
   return app;
 }

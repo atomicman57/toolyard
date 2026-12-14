@@ -103,6 +103,7 @@ export const agents = sqliteTable(
   (t) => [
     primaryKey({ columns: [t.workspaceId, t.id] }),
     unique().on(t.workspaceId, t.keyHash),
+    check("agents_prefix", sql`length(${t.keyPrefix}) = 12`),
     check(
       "agents_hash",
       sql`length(${t.keyHash}) = 64 and ${t.keyHash} not glob '*[^0-9a-f]*'`,

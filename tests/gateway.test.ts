@@ -9,7 +9,7 @@ import { build } from "esbuild";
 import { Miniflare } from "miniflare";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { hashApiKey } from "../apps/gateway/src/app";
-import production from "../apps/gateway/src/index";
+
 import {
   provisionWorkspace,
   repositories,
@@ -257,14 +257,108 @@ describe("Worker gateway over real MCP HTTP", () => {
       expect(text).not.toContain("fake-downstream-credential");
       expect(text).not.toContain(token);
     } finally {
+      await db
+        .prepare("UPDATE servers SET url = ? WHERE workspace_id = ? AND id = ?")
+        .bind("https://fake.example/mcp", "workspace-a", "fake")
+        .run();
       await sdk.close();
     }
   });
   it("ships a production entry that fails closed while core issue #2 is unimplemented", async () => {
-    const response = production.fetch();
+    const response = await localFetch("http://localhost/__production/mcp", {
+      method: "POST",
+    });
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({
       error: "core_contract_unavailable",
     });
   });
+});
+
+it("sets no-store on successful protocol responses and accepts case-insensitive Bearer", async () => {
+  const response = await localFetch("http://localhost/mcp", {
+    method: "POST",
+    headers: {
+      Authorization: `bEaReR ${token}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  });
+  expect(response.status).toBe(200);
+  expect(response.headers.get("Cache-Control")).toBe("no-store");
+});
+it("throttles unknown keys before D1 and rejects unauthenticated GET/OPTIONS", async () => {
+  for (const method of ["GET", "OPTIONS"]) {
+    expect((await localFetch("http://localhost/mcp", { method })).status).toBe(
+      401,
+    );
+  }
+  const response = await localFetch("http://localhost/mcp", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ty_test_${"z".repeat(43)}`,
+      "x-test-limited": "1",
+    },
+  });
+  expect(response.status).toBe(429);
+});
+it.each(["{", "[]", "null", "x".repeat(70_000)])(
+  "rejects invalid JSON, batches and oversized bodies",
+  async (body) => {
+    const response = await localFetch("http://localhost/mcp", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body,
+    });
+    expect(response.status).toBe(body.length > 69_000 ? 413 : 400);
+  },
+);
+it("fails closed for two servers, expired and undecryptable credentials", async () => {
+  const repo = repositories(db, workspaceScope("workspace-a"));
+  const sdk = await client();
+  const original = await repo.secrets.get("fake", "bearer");
+  if (!original) throw new Error("missing fixture");
+  try {
+    await repo.servers.create({
+      id: "second",
+      slug: "second",
+      displayName: "Fake second",
+      transport: "http",
+      url: "https://second.example/mcp",
+      authKind: "bearer",
+      enabled: true,
+      createdAt: 1,
+    });
+    await expect(sdk.listTools()).rejects.toThrow("Downstream unavailable");
+    await repo.servers.remove("second");
+    await repo.secrets.put({ ...original, expiresAt: 1 }, 2);
+    await expect(sdk.listTools()).rejects.toThrow("Downstream unavailable");
+    await repo.secrets.put({ ...original, wrappedDek: new Uint8Array(48) }, 3);
+    await expect(sdk.listTools()).rejects.toThrow("Downstream unavailable");
+  } finally {
+    await repo.servers.remove("second");
+    await repo.secrets.put(original, original.updatedAt);
+    await sdk.close();
+  }
+});
+
+it("caps upstream tool count and streamed result size through real HTTP", async () => {
+  const sdk = await client();
+  const setUrl = (path: string) =>
+    db
+      .prepare("UPDATE servers SET url = ? WHERE workspace_id = ? AND id = ?")
+      .bind(`https://fake.example/${path}`, "workspace-a", "fake")
+      .run();
+  try {
+    await setUrl("overflow");
+    await expect(sdk.listTools()).rejects.toThrow("Downstream unavailable");
+    await setUrl("large");
+    await expect(
+      sdk.callTool({ name: "demo__echo", arguments: {} }),
+    ).rejects.toThrow("Downstream unavailable");
+  } finally {
+    await setUrl("mcp");
+    await sdk.close();
+  }
 });

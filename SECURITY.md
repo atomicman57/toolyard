@@ -52,3 +52,33 @@ an outbound network sandbox.
 Workspace scopes are accepted only when issued by this module; the factory is
 still trusted code and must be called only after authentication. The SQL import
 checker is a development guard with documented limits, not runtime authorization.
+
+## Gateway v0 acceptance criteria
+
+- `AUTH_LIMITER` runs before any D1 authentication read, including unknown keys.
+  Its key uses the trusted Cloudflare client IP and workspace, never the bearer.
+  Direct self-hosted proxies must overwrite `CF-Connecting-IP`. A missing/failing
+  binding returns 503. Distributed quotas are configured by the deployment owner.
+- Every MCP response, including successful responses, carries `no-store`. Bearer
+  schemes are case-insensitive; keys retain case-sensitive hashes. Prefixes are
+  exactly 12 characters. Catalogs allow only standard tool definition fields.
+- Limits: 256 tools, 64 KiB arguments, 65 KiB request envelope, 1 MiB upstream
+  response (counted while reading); 5-second list cache, at most 64 entries per
+  gateway instance. Authentication, policy and credential validity are rechecked
+  even on cache hits. Registry pinning supersedes this short cache in item 5.
+- Outbound requests require `PinnedEgress`: lexical HTTPS/host/port admission,
+  public resolved-address checks on **every request**, and connection pinning to
+  the validated addresses with TLS hostname verification. Missing composition
+  fails closed. Generic Workers fetch cannot prove pinning and is not an adapter.
+  The runtime adapter remains a deployment prerequisite; tests use a synthetic
+  service binding and do not establish safety of an arbitrary production adapter.
+- All redirects are rejected, including public-to-public redirects. There is no
+  implicit credential forwarding. Any future redirect support must revalidate
+  URL, all resolved addresses and pinned connection on **every hop**, limit hops,
+  and strip credentials on origin changes before it can be enabled. DNS admission
+  followed by an unconstrained second lookup is explicitly unacceptable.
+
+Regression tests cover public/private mixed resolutions, DNS rebinding between
+requests, IP aliases, local names, ports, every HTTP redirect status, malformed
+JSON/batches, unauthenticated GET/OPTIONS, oversized bodies/results, expired and
+undecryptable credentials, two enabled servers and the real fail-closed entry.

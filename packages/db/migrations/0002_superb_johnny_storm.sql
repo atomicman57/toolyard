@@ -8,6 +8,7 @@ CREATE TABLE `agents` (
 	`revoked_at` integer,
 	PRIMARY KEY(`workspace_id`, `id`),
 	FOREIGN KEY (`workspace_id`) REFERENCES `workspaces`(`id`) ON UPDATE no action ON DELETE no action,
+	CONSTRAINT "agents_prefix" CHECK(length("agents"."key_prefix") = 12),
 	CONSTRAINT "agents_hash" CHECK(length("agents"."key_hash") = 64 and "agents"."key_hash" not glob '*[^0-9a-f]*')
 );
 --> statement-breakpoint

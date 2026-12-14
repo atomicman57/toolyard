@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "517b770a-c535-4e3c-bec4-e26420e2493e",
+  "id": "9e343d09-cfbb-40ab-b92b-e0055a4b1471",
   "prevId": "14026df9-6a17-4dba-8d10-480bc6d3a393",
   "tables": {
     "agents": {
@@ -60,10 +60,7 @@
       "indexes": {
         "agents_workspace_id_key_hash_unique": {
           "name": "agents_workspace_id_key_hash_unique",
-          "columns": [
-            "workspace_id",
-            "key_hash"
-          ],
+          "columns": ["workspace_id", "key_hash"],
           "isUnique": true
         }
       },
@@ -72,27 +69,24 @@
           "name": "agents_workspace_id_workspaces_id_fk",
           "tableFrom": "agents",
           "tableTo": "workspaces",
-          "columnsFrom": [
-            "workspace_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["workspace_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
         "agents_workspace_id_id_pk": {
-          "columns": [
-            "workspace_id",
-            "id"
-          ],
+          "columns": ["workspace_id", "id"],
           "name": "agents_workspace_id_id_pk"
         }
       },
       "uniqueConstraints": {},
       "checkConstraints": {
+        "agents_prefix": {
+          "name": "agents_prefix",
+          "value": "length(\"agents\".\"key_prefix\") = 12"
+        },
         "agents_hash": {
           "name": "agents_hash",
           "value": "length(\"agents\".\"key_hash\") = 64 and \"agents\".\"key_hash\" not glob '*[^0-9a-f]*'"
@@ -186,25 +180,15 @@
           "name": "secrets_workspace_id_server_id_servers_workspace_id_id_fk",
           "tableFrom": "secrets",
           "tableTo": "servers",
-          "columnsFrom": [
-            "workspace_id",
-            "server_id"
-          ],
-          "columnsTo": [
-            "workspace_id",
-            "id"
-          ],
+          "columnsFrom": ["workspace_id", "server_id"],
+          "columnsTo": ["workspace_id", "id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
         "secrets_workspace_id_server_id_field_pk": {
-          "columns": [
-            "workspace_id",
-            "server_id",
-            "field"
-          ],
+          "columns": ["workspace_id", "server_id", "field"],
           "name": "secrets_workspace_id_server_id_field_pk"
         }
       },
@@ -306,10 +290,7 @@
       "indexes": {
         "servers_workspace_id_slug_unique": {
           "name": "servers_workspace_id_slug_unique",
-          "columns": [
-            "workspace_id",
-            "slug"
-          ],
+          "columns": ["workspace_id", "slug"],
           "isUnique": true
         }
       },
@@ -318,22 +299,15 @@
           "name": "servers_workspace_id_workspaces_id_fk",
           "tableFrom": "servers",
           "tableTo": "workspaces",
-          "columnsFrom": [
-            "workspace_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["workspace_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
         "servers_workspace_id_id_pk": {
-          "columns": [
-            "workspace_id",
-            "id"
-          ],
+          "columns": ["workspace_id", "id"],
           "name": "servers_workspace_id_id_pk"
         }
       },

@@ -2,6 +2,7 @@ import {
   createGateway,
   type GatewayBindings,
 } from "../../apps/gateway/src/app";
+import production from "../../apps/gateway/src/index";
 import { workspaceScope } from "../../packages/db/src/index";
 
 interface Bindings extends GatewayBindings {
@@ -16,6 +17,8 @@ export default {
     env: Bindings,
     context: Parameters<ReturnType<typeof createGateway>["fetch"]>[2],
   ): Promise<Response> | Response {
+    if (new URL(request.url).pathname.startsWith("/__production"))
+      return production.fetch();
     if (!application)
       application = createGateway({
         scope: workspaceScope("workspace-a"),
@@ -37,9 +40,22 @@ export default {
               ["encrypt", "decrypt"],
             ),
         },
-        downstreamFetch: async (input, init) =>
-          env.DOWNSTREAM.fetch(new Request(input, init)),
+        egress: {
+          resolve: async () => ["93.184.216.34"],
+          fetch: (request) => env.DOWNSTREAM.fetch(request),
+        },
       });
-    return application.fetch(request, env, context);
+    return application.fetch(
+      request,
+      {
+        ...env,
+        AUTH_LIMITER: {
+          limit: async () => ({
+            success: request.headers.get("x-test-limited") !== "1",
+          }),
+        },
+      },
+      context,
+    );
   },
 };

@@ -1,3 +1,11 @@
+import { guardedFetch, outboundUrl, type PinnedEgress } from "./egress";
+
+export type { PinnedEgress } from "./egress";
+export { guardedFetch, outboundUrl } from "./egress";
+export const MAX_TOOLS = 256;
+export const MAX_ARGUMENT_BYTES = 64 * 1024;
+export const MAX_RESULT_BYTES = 1024 * 1024;
+
 import {
   type CallToolResult,
   Client,
@@ -20,7 +28,7 @@ export interface DownstreamOptions {
   readonly url: string;
   readonly bearer: string;
   readonly signal: AbortSignal;
-  readonly fetch?: typeof fetch;
+  readonly egress: PinnedEgress;
 }
 /** One authenticated connection per operation. Never receives an agent's credential. */
 export async function withDownstream<T>(
@@ -29,13 +37,11 @@ export async function withDownstream<T>(
 ): Promise<T> {
   let url: URL;
   try {
-    url = new URL(options.url);
+    url = outboundUrl(options.url);
   } catch {
     throw new DownstreamError("unavailable");
   }
-  if (url.protocol !== "https:" || url.username || url.password || url.hash)
-    throw new DownstreamError("unavailable");
-  const requestFetch = options.fetch ?? fetch;
+  const requestFetch = guardedFetch(options.egress);
   const client = new Client(
     { name: "toolyard-proxy", version: "0.0.0" },
     { versionNegotiation: { mode: "auto" } },
@@ -53,7 +59,28 @@ export async function withDownstream<T>(
       });
       if (response.status >= 300 && response.status < 400)
         throw new DownstreamError("unavailable");
-      return response;
+      if (!response.body) return response;
+      const reader = response.body.getReader();
+      let length = 0;
+      const limited = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const chunk = await reader.read();
+          if (chunk.done) {
+            controller.close();
+            return;
+          }
+          length += chunk.value.byteLength;
+          if (length > MAX_RESULT_BYTES) {
+            await reader.cancel();
+            controller.error(new DownstreamError("unavailable"));
+          } else controller.enqueue(chunk.value);
+        },
+        cancel: (reason) => reader.cancel(reason),
+      });
+      return new Response(limited, {
+        status: response.status,
+        headers: response.headers,
+      });
     },
   });
   async function safe<R>(operation: () => Promise<R>): Promise<R> {
@@ -79,7 +106,9 @@ export async function withDownstream<T>(
                 cacheMode: "refresh",
               },
             );
-            tools.push(...page.tools);
+            if (tools.length + page.tools.length > MAX_TOOLS)
+              throw new DownstreamError("invalid_catalog");
+            tools.push(...page.tools.map(publicTool));
             cursor = page.nextCursor;
             if (cursor && (cursors.has(cursor) || cursors.size >= 100))
               throw new DownstreamError("invalid_catalog");
@@ -90,9 +119,34 @@ export async function withDownstream<T>(
           return tools;
         }),
       call: (name, args) =>
-        safe(() => client.callTool({ name, arguments: args })),
+        safe(async () => {
+          if (
+            new TextEncoder().encode(JSON.stringify(args)).length >
+            MAX_ARGUMENT_BYTES
+          )
+            throw new DownstreamError("unavailable");
+          return client.callTool({ name, arguments: args });
+        }),
     });
   } finally {
     await client.close().catch(() => {});
   }
+}
+
+/** Explicit allow-list: downstream extensions and _meta never enter an agent catalog. */
+export function publicTool(tool: Tool): Tool {
+  return {
+    name: tool.name,
+    ...(tool.title !== undefined ? { title: tool.title } : {}),
+    ...(tool.description !== undefined
+      ? { description: tool.description }
+      : {}),
+    inputSchema: tool.inputSchema,
+    ...(tool.outputSchema !== undefined
+      ? { outputSchema: tool.outputSchema }
+      : {}),
+    ...(tool.annotations !== undefined
+      ? { annotations: tool.annotations }
+      : {}),
+  };
 }
