@@ -12,6 +12,7 @@ import {
   withDownstream,
 } from "@toolyard/proxy";
 import { type Keyring, vault } from "@toolyard/vault";
+import { manageAgents } from "./agents";
 
 export interface RegistryBindings {
   DB: D1Database;
@@ -298,6 +299,8 @@ export class RegistryCoordinator {
       }
       return await this.serialize(async () => {
         const repo = this.repo();
+        const managed = await manageAgents(request, repo, () => this.publish());
+        if (managed) return managed;
         const id = segments[1];
         if (request.method === "GET" && segments[0] === "servers")
           return Response.json(await repo.servers.list(), { headers });

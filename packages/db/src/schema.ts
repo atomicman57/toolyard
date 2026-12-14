@@ -181,3 +181,58 @@ export const serverHealth = sqliteTable(
     check("health_failures", sql`${t.failures} >= 0`),
   ],
 );
+
+export const profiles = sqliteTable(
+  "profiles",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id),
+    id: text("id").notNull(),
+    name: text("name").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.id] })],
+);
+export const profileRules = sqliteTable(
+  "profile_rules",
+  {
+    workspaceId: text("workspace_id").notNull(),
+    profileId: text("profile_id").notNull(),
+    id: text("id").notNull(),
+    serverGlob: text("server_glob").notNull(),
+    toolGlob: text("tool_glob").notNull(),
+    effect: text("effect", { enum: ["allow", "deny", "approve"] }).notNull(),
+    priority: integer("priority").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.profileId, t.id] }),
+    foreignKey({
+      columns: [t.workspaceId, t.profileId],
+      foreignColumns: [profiles.workspaceId, profiles.id],
+    }).onDelete("cascade"),
+    check("rule_effect", sql`${t.effect} in ('allow','deny','approve')`),
+    check(
+      "rule_priority",
+      sql`${t.priority} between 0 and 1000 and typeof(${t.priority}) = 'integer'`,
+    ),
+  ],
+);
+export const agentProfiles = sqliteTable(
+  "agent_profiles",
+  {
+    workspaceId: text("workspace_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    profileId: text("profile_id").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.agentId, t.profileId] }),
+    foreignKey({
+      columns: [t.workspaceId, t.agentId],
+      foreignColumns: [agents.workspaceId, agents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.workspaceId, t.profileId],
+      foreignColumns: [profiles.workspaceId, profiles.id],
+    }).onDelete("cascade"),
+  ],
+);

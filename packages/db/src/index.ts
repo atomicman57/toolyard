@@ -1,3 +1,7 @@
+import { profileRepositories } from "./profiles";
+
+export type { StoredRule } from "./profiles";
+
 import { registryRepositories } from "./registry";
 
 export type { CatalogDefinition, CatalogRow } from "./registry";
@@ -89,8 +93,36 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
     }
   }
   return {
+    profiles: profileRepositories(binding, workspaceId),
     catalog: registryRepositories(binding, workspaceId),
     agents: {
+      list: () =>
+        read(() =>
+          db
+            .select({
+              id: agents.id,
+              name: agents.name,
+              keyPrefix: agents.keyPrefix,
+              createdAt: agents.createdAt,
+              revokedAt: agents.revokedAt,
+            })
+            .from(agents)
+            .where(eq(agents.workspaceId, workspaceId))
+            .orderBy(asc(agents.id)),
+        ),
+      revoke: (id: string, now: number) =>
+        write(
+          async () =>
+            (
+              await db
+                .update(agents)
+                .set({ revokedAt: now })
+                .where(
+                  and(eq(agents.workspaceId, workspaceId), eq(agents.id, id)),
+                )
+                .returning({ id: agents.id })
+            ).length === 1,
+        ),
       get: (id: string) =>
         read(() =>
           db

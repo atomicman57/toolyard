@@ -7,6 +7,7 @@ import { workspaceScope } from "../../packages/db/src/index";
 import { fingerprint } from "./registry-core";
 
 interface Bindings extends GatewayBindings {
+  PROFILES_MODE?: string;
   DOWNSTREAM: { fetch: typeof fetch };
 }
 // Test doubles ONLY. These do not implement naming overflow, policy precedence or risk.
@@ -30,10 +31,25 @@ export default {
             : undefined,
         core: {
           exposedName: (slug, name) => `${slug}__${name}`,
-          decide: ({ toolName, agentId }) =>
-            toolName === "blocked" || agentId === "denied-agent"
+          decide: ({ toolName, agentId, serverSlug, rules }) => {
+            if (env.PROFILES_MODE === "strict") {
+              // Minimal exact-match fixture, not the owner's glob/precedence engine.
+              const matching = rules.filter(
+                (rule) =>
+                  rule.serverGlob === serverSlug && rule.toolGlob === toolName,
+              );
+              return matching.some(
+                (rule) => rule.effect === "deny" || rule.effect === "approve",
+              )
+                ? "deny"
+                : matching.some((rule) => rule.effect === "allow")
+                  ? "allow"
+                  : "deny";
+            }
+            return toolName === "blocked" || agentId === "denied-agent"
               ? "deny"
-              : "allow",
+              : "allow";
+          },
         },
         keyring: {
           currentVersion: 1,

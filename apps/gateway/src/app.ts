@@ -1,3 +1,7 @@
+import { hashApiKey } from "./keys";
+
+export { hashApiKey } from "./keys";
+
 import { AsyncLocalStorage } from "node:async_hooks";
 import type {
   D1Database,
@@ -8,7 +12,7 @@ import {
   ProtocolError,
   Server,
 } from "@modelcontextprotocol/server";
-import type { GatewayCore, RegistryCore } from "@toolyard/core";
+import type { GatewayCore, PolicyRule, RegistryCore } from "@toolyard/core";
 import {
   type Server as RegisteredServer,
   repositories,
@@ -48,17 +52,10 @@ export interface GatewayDependencies {
 }
 interface RequestState {
   readonly agentId: string;
+  readonly rules: readonly PolicyRule[];
   readonly repo: ReturnType<typeof repositories>;
   readonly request: Request;
   readonly registry: DurableObjectNamespace | undefined;
-}
-export async function hashApiKey(key: string): Promise<string> {
-  const bytes = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)),
-  );
-  return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join(
-    "",
-  );
 }
 /** All executable core behavior is supplied by owner issue #2. No fallback policy. */
 export function createGateway(dependencies: GatewayDependencies) {
@@ -158,7 +155,7 @@ export function createGateway(dependencies: GatewayDependencies) {
         serverId: server.id,
         serverSlug: server.slug,
         toolName: tool.name,
-        rules: [],
+        rules: current().rules,
       });
       // TODO(#4): approval-required calls stay hidden until the owner approval path exists.
       if (decision !== "allow") continue;
@@ -202,7 +199,7 @@ export function createGateway(dependencies: GatewayDependencies) {
           serverId: server.id,
           serverSlug: server.slug,
           toolName: tool.name,
-          rules: [],
+          rules: current().rules,
         })) !== "allow"
       )
         continue;
@@ -424,6 +421,7 @@ export function createGateway(dependencies: GatewayDependencies) {
     const response = await state.run(
       {
         agentId: agent.id,
+        rules: await repo.profiles.forAgent(agent.id),
         repo,
         request: context.req.raw,
         registry: context.env.REGISTRY,
