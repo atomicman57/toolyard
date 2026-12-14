@@ -1,9 +1,11 @@
 import { createMcpHandler, Server } from "@modelcontextprotocol/server";
 
+let description = "Fake echo";
+const legacyListeners = new Set<ReadableStreamDefaultController<Uint8Array>>();
 const handler = createMcpHandler(() => {
   const server = new Server(
     { name: "toolyard-fake", version: "0.0.0" },
-    { capabilities: { tools: {} } },
+    { capabilities: { tools: { listChanged: true } } },
   );
   server.setRequestHandler("tools/list", async () => ({
     tools: [
@@ -14,7 +16,7 @@ const handler = createMcpHandler(() => {
       },
       {
         name: "echo",
-        description: "Fake echo",
+        description,
         inputSchema: {
           type: "object",
           properties: { message: { type: "string" } },
@@ -72,6 +74,59 @@ export default {
       "Bearer fake-downstream-credential"
     )
       return new Response(null, { status: 401 });
+    const url = new URL(request.url);
+    if (url.pathname === "/__listeners")
+      return Response.json({
+        modern: Number(
+          "listenerCount" in handler.bus ? handler.bus.listenerCount : 0,
+        ),
+        legacy: legacyListeners.size,
+      });
+    if (url.pathname === "/__change") {
+      description = url.searchParams.get("text") ?? "Changed echo";
+      handler.notify.toolsChanged();
+      for (const listener of legacyListeners) {
+        try {
+          listener.enqueue(
+            new TextEncoder().encode(
+              'event: message\ndata: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n',
+            ),
+          );
+        } catch {
+          legacyListeners.delete(listener);
+        }
+      }
+      return Response.json({ changed: true });
+    }
+    if (url.pathname === "/legacy") {
+      if (request.method === "GET") {
+        let listener: ReadableStreamDefaultController<Uint8Array>;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            listener = controller;
+            legacyListeners.add(controller);
+          },
+          cancel() {
+            legacyListeners.delete(listener);
+          },
+        });
+        return new Response(body, {
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      if (request.method === "POST") {
+        const body = (await request.clone().json()) as {
+          method?: string;
+          id?: string | number;
+        };
+        if (body.method === "server/discover")
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            error: { code: -32601, message: "Legacy fixture" },
+          });
+      }
+    }
     if (new URL(request.url).pathname === "/failure")
       return Response.json(
         { error: "fake-downstream-credential" },

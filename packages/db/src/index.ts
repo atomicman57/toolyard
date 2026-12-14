@@ -1,3 +1,7 @@
+import { registryRepositories } from "./registry";
+
+export type { CatalogDefinition, CatalogRow } from "./registry";
+
 import type { D1Database } from "@cloudflare/workers-types";
 import { and, asc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
@@ -85,7 +89,16 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
     }
   }
   return {
+    catalog: registryRepositories(binding, workspaceId),
     agents: {
+      get: (id: string) =>
+        read(() =>
+          db
+            .select()
+            .from(agents)
+            .where(and(eq(agents.workspaceId, workspaceId), eq(agents.id, id)))
+            .get(),
+        ),
       create: (
         input: Omit<typeof agents.$inferInsert, "workspaceId">,
       ): Promise<void> =>

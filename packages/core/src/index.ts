@@ -22,3 +22,14 @@ export interface GatewayCore {
   /** Deny by default; rule precedence/risk belong to issue #2, not gateway code. */
   decide(input: PolicyInput): PolicyDecision | Promise<PolicyDecision>;
 }
+
+/** Owner issue #2 supplies canonicalization and fingerprint semantics. Types only. */
+export interface RegistryCore {
+  fingerprint(definition: {
+    readonly name: string;
+    readonly description?: string | undefined;
+    readonly inputSchema: object;
+    readonly outputSchema?: object | undefined;
+    readonly annotations?: object | undefined;
+  }): Promise<string>;
+}

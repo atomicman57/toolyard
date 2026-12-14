@@ -121,3 +121,63 @@ export const agents = sqliteTable(
     ),
   ],
 );
+
+export const toolVersions = sqliteTable(
+  "tool_versions",
+  {
+    workspaceId: text("workspace_id").notNull(),
+    serverId: text("server_id").notNull(),
+    name: text("name").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    definition: text("definition").notNull(),
+    observedAt: integer("observed_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.serverId, t.name, t.fingerprint] }),
+    foreignKey({
+      columns: [t.workspaceId, t.serverId],
+      foreignColumns: [servers.workspaceId, servers.id],
+    }).onDelete("cascade"),
+  ],
+);
+export const toolCatalog = sqliteTable(
+  "tool_catalog",
+  {
+    workspaceId: text("workspace_id").notNull(),
+    serverId: text("server_id").notNull(),
+    name: text("name").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    definition: text("definition").notNull(),
+    approvedFingerprint: text("approved_fingerprint"),
+    approvedDefinition: text("approved_definition"),
+    present: integer("present").notNull().default(1),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.serverId, t.name] }),
+    foreignKey({
+      columns: [t.workspaceId, t.serverId],
+      foreignColumns: [servers.workspaceId, servers.id],
+    }).onDelete("cascade"),
+    check("catalog_presence", sql`${t.present} in (0,1)`),
+  ],
+);
+export const serverHealth = sqliteTable(
+  "server_health",
+  {
+    workspaceId: text("workspace_id").notNull(),
+    serverId: text("server_id").notNull(),
+    failures: integer("failures").notNull().default(0),
+    status: text("status").notNull(),
+    checkedAt: integer("checked_at").notNull(),
+    openUntil: integer("open_until").notNull().default(0),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.serverId] }),
+    foreignKey({
+      columns: [t.workspaceId, t.serverId],
+      foreignColumns: [servers.workspaceId, servers.id],
+    }).onDelete("cascade"),
+    check("health_status", sql`${t.status} in ('up','degraded','down')`),
+    check("health_failures", sql`${t.failures} >= 0`),
+  ],
+);

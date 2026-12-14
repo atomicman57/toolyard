@@ -102,3 +102,43 @@ describe("outbound admission and address-pinned transport", () => {
     expect(MAX_ARGUMENT_BYTES).toBe(65536);
   });
 });
+it("receives a real SDK modern change notification", async () => {
+  const { default: fake } = await import("../packages/testkit/src/fake-http");
+  const controller = new AbortController();
+  const changed = vi.fn(async () => {});
+  const watching = withDownstream(
+    {
+      url: "https://fake.example/mcp",
+      bearer: "fake-downstream-credential",
+      signal: controller.signal,
+      egress: {
+        resolve: async () => ["93.184.216.34"],
+        fetch: (request) => fake.fetch(request),
+      },
+    },
+    (remote) => remote.watch(changed),
+  );
+  try {
+    await expect
+      .poll(
+        async () =>
+          await (
+            await fake.fetch(
+              new Request("https://fake.example/__listeners", {
+                headers: { Authorization: "Bearer fake-downstream-credential" },
+              }),
+            )
+          ).json(),
+      )
+      .toMatchObject({ modern: 1 });
+    await fake.fetch(
+      new Request("https://fake.example/__change", {
+        headers: { Authorization: "Bearer fake-downstream-credential" },
+      }),
+    );
+    await expect.poll(() => changed.mock.calls.length).toBe(1);
+  } finally {
+    controller.abort();
+    await watching;
+  }
+});

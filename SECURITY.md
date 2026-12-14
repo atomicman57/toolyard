@@ -82,3 +82,15 @@ Regression tests cover public/private mixed resolutions, DNS rebinding between
 requests, IP aliases, local names, ports, every HTTP redirect status, malformed
 JSON/batches, unauthenticated GET/OPTIONS, oversized bodies/results, expired and
 undecryptable credentials, two enabled servers and the real fail-closed entry.
+
+## Registry composition
+
+See [registry boundaries and operations](docs/registry.md). Only trusted owner
+sessions authorize registry writes. Definition approval is exact-version CAS;
+all executable fingerprint/policy semantics remain injected owner contracts.
+The workspace Durable Object is the sole writer and fan-out coordinator. SSE
+notifications contain no definitions or names, have bounded buffers/lifetimes,
+and trigger policy-filtered refetches. Object restarts disconnect streams; no
+notification replay or exactly-once delivery is promised. Live definition checks
+on calls bypass the short v0 catalog cache. History retention and an operational
+production egress adapter remain prerequisites for real-service deployment.

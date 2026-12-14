@@ -7,7 +7,27 @@
     {
       "name": "AUTH_LIMITER",
       "namespace_id": "1001",
-      "simple": { "limit": 60, "period": 60 }
+      "simple": {
+        "limit": 60,
+        "period": 60
+      }
     }
-  ]
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "REGISTRY",
+        "class_name": "RegistryCoordinator"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "registry-v1",
+      "new_sqlite_classes": ["RegistryCoordinator"]
+    }
+  ],
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  }
 }

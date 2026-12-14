@@ -22,6 +22,7 @@ export class DownstreamError extends Error {
 }
 export interface Downstream {
   list(): Promise<Tool[]>;
+  watch(onChange: () => Promise<void>): Promise<void>;
   call(name: string, args: Record<string, unknown>): Promise<CallToolResult>;
 }
 export interface DownstreamOptions {
@@ -94,6 +95,29 @@ export async function withDownstream<T>(
   try {
     await safe(() => client.connect(transport));
     return await operation({
+      watch: async (onChange) => {
+        client.setNotificationHandler(
+          "notifications/tools/list_changed",
+          onChange,
+        );
+        const modern = client.getProtocolEra() === "modern";
+        const subscription = modern
+          ? await client.listen(
+              { toolsListChanged: true },
+              { signal: options.signal },
+            )
+          : undefined;
+        try {
+          if (!options.signal.aborted)
+            await new Promise<void>((resolve) =>
+              options.signal.addEventListener("abort", () => resolve(), {
+                once: true,
+              }),
+            );
+        } finally {
+          await subscription?.close();
+        }
+      },
       list: () =>
         safe(async () => {
           const tools: Tool[] = [];
