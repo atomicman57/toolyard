@@ -41,3 +41,14 @@ The owner will resolve these before security signoff:
   and separation from stored ciphertext managed?
 - Audit-log retention: how long are redacted records retained, who may read or
   delete them, and how are deletion and backup policies enforced?
+
+Server URLs are checked at repository creation: HTTPS only, no URL credentials,
+no local hostnames or non-public literal IPs (including mapped IPv6 and numeric
+IPv4 aliases). DNS is not resolved during admission. The future outbound HTTP
+transport must independently block private resolved addresses and revalidate
+redirects on every connection to prevent DNS rebinding. Admission alone is not
+an outbound network sandbox.
+
+Workspace scopes are accepted only when issued by this module; the factory is
+still trusted code and must be called only after authentication. The SQL import
+checker is a development guard with documented limits, not runtime authorization.

@@ -12,17 +12,18 @@ export function violations(source, filename) {
     ts.ScriptTarget.Latest,
     true,
   );
-  const sqlMethods = new Set([
-    "select",
-    "insert",
-    "update",
-    "delete",
-    "prepare",
-    "exec",
-    "$client",
-  ]);
   function visit(node) {
-    if (ts.isStringLiteral(node)) {
+    if (
+      ts.isStringLiteral(node) &&
+      ((ts.isImportDeclaration(node.parent) &&
+        node.parent.moduleSpecifier === node) ||
+        (ts.isExportDeclaration(node.parent) &&
+          node.parent.moduleSpecifier === node) ||
+        (ts.isCallExpression(node.parent) &&
+          (node.parent.expression.kind === ts.SyntaxKind.ImportKeyword ||
+            (ts.isIdentifier(node.parent.expression) &&
+              node.parent.expression.text === "require"))))
+    ) {
       const value = node.text;
       if (
         /^(drizzle-orm|@libsql\/client|better-sqlite3|node:sqlite)(\/|$)/.test(
@@ -32,16 +33,6 @@ export function violations(source, filename) {
       ) {
         errors.push(`${filename}: SQL imports belong in packages/db`);
       }
-    }
-    if (
-      (ts.isPropertyAccessExpression(node) && sqlMethods.has(node.name.text)) ||
-      (ts.isElementAccessExpression(node) &&
-        ts.isStringLiteral(node.argumentExpression) &&
-        sqlMethods.has(node.argumentExpression.text))
-    ) {
-      errors.push(
-        `${filename}: SQL access belongs in scoped packages/db repositories`,
-      );
     }
     ts.forEachChild(node, visit);
   }

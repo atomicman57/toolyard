@@ -8,6 +8,13 @@
       "when": 1797284135046,
       "tag": "0000_initial",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1797285683236,
+      "tag": "0001_special_green_goblin",
+      "breakpoints": true
     }
   ]
 }

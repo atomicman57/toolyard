@@ -20,7 +20,8 @@ PR implements only local D1 storage and the vault, with no cloud provisioning.
 Every request obtains a `WorkspaceScope` from verified authentication, never a
 body/query parameter. Only `packages/db` owns SQL access. The package exports
 scoped operations, not its schema or a query builder. A structural lint check
-blocks SQL imports and query methods elsewhere. It is a development guard;
+blocks direct SQL module and internal schema imports elsewhere. It does not track
+aliases, computed imports, raw D1 bindings or query methods; review those separately. It is a development guard;
 repository predicates and composite database constraints enforce ownership.
 The workspace root uses its primary key as the scope. Child tables carry
 `workspace_id`, including join tables added in later migrations.
@@ -74,3 +75,9 @@ configuration must independently verify current platform limits and pricing.
 - [D1 foreign keys](https://developers.cloudflare.com/d1/sql-api/foreign-keys/)
 - [Miniflare](https://developers.cloudflare.com/workers/testing/miniflare/)
 - [WebCrypto AES-GCM](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/encrypt#aes-gcm)
+
+Random 96-bit GCM wrapping IVs require a conservative ceiling of approximately
+2^32 encryptions per KEK across all workspaces (including rewraps). Rotate well
+before that ceiling and track usage in the future key management service; this
+PR does not implement a usage counter. Rotation records `rotated_at` in Unix
+milliseconds independently of credential `updated_at`. Downgrades are rejected.

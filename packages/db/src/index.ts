@@ -2,7 +2,9 @@ import type { D1Database } from "@cloudflare/workers-types";
 import { and, asc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { secrets, servers, workspaces } from "./schema";
+import { validServerUrl } from "./url";
 
+const issuedScopes = new WeakSet<WorkspaceScope>();
 const scopeBrand: unique symbol = Symbol("WorkspaceScope");
 /** Construct only from a verified admin session or authenticated agent, never request data. */
 export interface WorkspaceScope {
@@ -12,7 +14,9 @@ export interface WorkspaceScope {
 export function workspaceScope(workspaceId: string): WorkspaceScope {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(workspaceId))
     throw new RepositoryError("invalid_scope");
-  return Object.freeze({ workspaceId, [scopeBrand]: true as const });
+  const scope = Object.freeze({ workspaceId, [scopeBrand]: true as const });
+  issuedScopes.add(scope);
+  return scope;
 }
 export class RepositoryError extends Error {
   constructor(
@@ -31,7 +35,7 @@ export type NewServer = Omit<typeof servers.$inferInsert, "workspaceId">;
 export type Secret = typeof secrets.$inferSelect;
 export type NewSecret = Omit<
   typeof secrets.$inferInsert,
-  "workspaceId" | "updatedAt"
+  "workspaceId" | "updatedAt" | "rotatedAt"
 >;
 
 /** Trusted provisioning only; deliberately separate from workspace-scoped request repositories. */
@@ -41,6 +45,8 @@ export async function provisionWorkspace(
   name: string,
 ): Promise<void> {
   const scope = workspaceScope(id);
+  if (!name.trim() || name.length > 128)
+    throw new RepositoryError("invalid_scope");
   try {
     await drizzle(binding)
       .insert(workspaces)
@@ -52,6 +58,7 @@ export async function provisionWorkspace(
 
 /** No database handle or unscoped query builder escapes this factory. */
 export function repositories(binding: D1Database, scope: WorkspaceScope) {
+  if (!issuedScopes.has(scope)) throw new RepositoryError("invalid_scope");
   const db = drizzle(binding);
   const workspaceId = scope.workspaceId;
   const serverWhere = (id: string) =>
@@ -90,6 +97,8 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
         read(() => db.select().from(servers).where(serverWhere(id)).get()),
       create: (input: NewServer): Promise<void> =>
         write(async () => {
+          if (input.url != null && !validServerUrl(input.url))
+            throw new RepositoryError("write_failed");
           await db.insert(servers).values({ ...input, workspaceId });
         }),
       setEnabled: (id: string, enabled: boolean): Promise<boolean> =>
@@ -135,6 +144,7 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
                 keyVersion: input.keyVersion,
                 expiresAt: input.expiresAt ?? null,
                 updatedAt,
+                rotatedAt: null,
               },
             });
         }),
@@ -154,13 +164,19 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
         field: string,
         previous: Pick<Secret, "wrappedDek" | "keyVersion">,
         next: Pick<Secret, "wrappedDek" | "wrapIv" | "keyVersion">,
+        rotatedAt: number = Date.now(),
       ): Promise<boolean> =>
         write(
           async () =>
             (
               await db
                 .update(secrets)
-                .set(next)
+                .set({
+                  wrappedDek: next.wrappedDek,
+                  wrapIv: next.wrapIv,
+                  keyVersion: next.keyVersion,
+                  rotatedAt,
+                })
                 .where(
                   and(
                     secretWhere(serverId, field),

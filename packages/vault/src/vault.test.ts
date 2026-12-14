@@ -95,6 +95,16 @@ describe("envelope vault", () => {
       retired.open(context, { ...original, keyVersion: 2 }),
     ).rejects.toThrow(VaultError);
   });
+  it("rejects rewrapping to an older KEK version", async () => {
+    const keys = await keyring();
+    const envelope = await vault({ ...keys, currentVersion: 2 }).seal(
+      context,
+      plaintext,
+    );
+    await expect(vault(keys).rewrap(context, envelope)).rejects.toThrow(
+      VaultError,
+    );
+  });
   it("fails closed for missing, weak, extractable and invalid-version keys", async () => {
     const strong = await key();
     const weak = await crypto.subtle.generateKey(

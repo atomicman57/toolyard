@@ -160,13 +160,14 @@ export function vault(keys: Keyring) {
     ): Promise<Envelope> {
       let rawDek: Uint8Array<ArrayBuffer> | undefined;
       try {
+        const keyVersion = keys.currentVersion;
+        if (keyVersion < envelope.keyVersion) throw new VaultError();
         rawDek = await decrypt(
           await kek(keys, envelope.keyVersion),
           envelope.wrappedDek,
           envelope.wrapIv,
           aad(context, "dek", envelope.keyVersion),
         );
-        const keyVersion = keys.currentVersion;
         const wrapIv = iv();
         const wrappedDek = await encrypt(
           await kek(keys, keyVersion),

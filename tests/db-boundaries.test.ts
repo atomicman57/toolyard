@@ -11,12 +11,20 @@ describe("database boundary lint", () => {
     'import { drizzle as unsafe } from "drizzle-orm/d1";',
     'const sql = await import("drizzle-orm");',
     'import { servers } from "../../packages/db/src/schema";',
-    'binding.prepare("SELECT * FROM secrets")',
-    'database["select"]()',
+    'export { servers } from "../../packages/db/src/schema";',
+    'const sql = require("node:sqlite");',
   ])("rejects database access outside repositories: %s", (source) => {
     expect(
       violations(source, "apps/gateway/src/handler.ts").length,
     ).toBeGreaterThan(0);
+  });
+  it("permits unrelated methods and string values", () => {
+    expect(
+      violations(
+        'map.delete("key"); hash.update("data"); const text = "drizzle-orm";',
+        "handler.ts",
+      ),
+    ).toEqual([]);
   });
   it("permits scoped repository calls", () => {
     expect(
