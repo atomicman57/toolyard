@@ -1,0 +1,4 @@
+{
+  "extends": "@toolyard/config/tsconfig.json",
+  "include": ["src/**/*.ts"]
+}
