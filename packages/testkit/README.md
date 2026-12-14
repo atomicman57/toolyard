@@ -1,3 +1,7 @@
-# testkit
+# @toolyard/testkit
 
-Future synthetic fixtures, fake MCP/OAuth servers, and Workers integration helpers. Current tooling regression tests live at the repository root; no product fixtures exist yet.
+Fake HTTP MCP server for local workerd tests. Its bearer and data are deliberately
+fake. It performs no outbound calls. Tests bundle `src/fake-http.ts` and connect
+it to the gateway through a local service binding.
+
+See [protocol support](../../docs/protocol-support.md) for coverage and gaps.

@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { URL } from "node:url";
 import type { D1Database } from "@cloudflare/workers-types";
 import { Miniflare } from "miniflare";
@@ -54,12 +54,14 @@ const secret = (serverId: string): NewSecret => ({
 });
 beforeAll(async () => {
   db = await mf.getD1Database("DB");
-  const migration = await readFile(
-    new URL("../packages/db/migrations/0000_initial.sql", import.meta.url),
-    "utf8",
-  );
-  for (const statement of migration.split("--> statement-breakpoint"))
-    if (statement.trim()) await db.prepare(statement).run();
+  const directory = new URL("../packages/db/migrations/", import.meta.url);
+  for (const file of (await readdir(directory))
+    .filter((file) => file.endsWith(".sql"))
+    .sort()) {
+    const migration = await readFile(new URL(file, directory), "utf8");
+    for (const statement of migration.split("--> statement-breakpoint"))
+      if (statement.trim()) await db.prepare(statement).run();
+  }
   await provisionWorkspace(db, "workspace-a", "Fake A");
   await provisionWorkspace(db, "workspace-b", "Fake B");
   a = repositories(db, workspaceScope("workspace-a"));

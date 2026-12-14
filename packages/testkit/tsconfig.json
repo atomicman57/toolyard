@@ -1,4 +1,7 @@
 {
   "extends": "@toolyard/config/tsconfig.json",
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts"],
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM"]
+  }
 }

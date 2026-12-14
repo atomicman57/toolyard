@@ -1,7 +1,7 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { and, asc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import { secrets, servers, workspaces } from "./schema";
+import { agents, secrets, servers, workspaces } from "./schema";
 
 const scopeBrand: unique symbol = Symbol("WorkspaceScope");
 /** Construct only from a verified admin session or authenticated agent, never request data. */
@@ -77,6 +77,30 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
     }
   }
   return {
+    agents: {
+      create: (
+        input: Omit<typeof agents.$inferInsert, "workspaceId">,
+      ): Promise<void> =>
+        write(async () => {
+          await db.insert(agents).values({ ...input, workspaceId });
+        }),
+      authenticate: (
+        keyHash: string,
+      ): Promise<typeof agents.$inferSelect | undefined> =>
+        read(async () => {
+          const agent = await db
+            .select()
+            .from(agents)
+            .where(
+              and(
+                eq(agents.workspaceId, workspaceId),
+                eq(agents.keyHash, keyHash),
+              ),
+            )
+            .get();
+          return agent?.revokedAt === null ? agent : undefined;
+        }),
+    },
     servers: {
       list: (): Promise<Server[]> =>
         read(() =>

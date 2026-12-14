@@ -5,3 +5,8 @@ packages:
 allowBuilds:
   esbuild: true
   workerd: true
+  core-js-pure: false
+
+minimumReleaseAgeExclude:
+  - agents@0.36.2
+  - hono@5.0.3

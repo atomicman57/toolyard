@@ -15,9 +15,10 @@ Turborepo package typechecks, root tooling typechecks, Vitest with V8 coverage, 
 `pnpm format` applies formatting. `pnpm test:watch` starts Vitest in watch mode.
 `pnpm audit:deps` is available locally and is non-blocking in CI.
 
-The db and vault packages now implement scoped local D1 storage and WebCrypto
-encryption. Other apps/packages remain private placeholders; nothing is published
-or deployed. Platform types are deliberately opt-in: pure core
+The db/vault packages implement scoped local D1 storage and WebCrypto encryption.
+The gateway/proxy use the official MCP SDK through injected type-only core
+contracts. The default Worker fails closed until owner issue #2 is composed.
+Other apps/packages remain private placeholders; nothing is published or deployed. Platform types are deliberately opt-in: pure core
 has neither Node nor Workers globals. Shared compiler regression tests exercise
 strict null checks, checked indexing, exact optional properties, and implicit any,
 complete return paths, explicit index-signature access, and resolved side-effect
@@ -48,7 +49,8 @@ alongside the real features they exercise; never mark missing features as passin
 
 `pnpm build` compiles package entry points to JavaScript.
 The config package contains shared JSON only and has no compilation task.
-The gateway is still scaffolding.
+See [protocol support](protocol-support.md) for the gateway factory and conformance
+baseline. Worker integration uses two local Workers, D1 and a fake bearer server.
 
 `pnpm lint` includes a structural SQL-boundary guard: database imports and SQL
 query methods belong in `packages/db`, with exceptions for test files that seed
