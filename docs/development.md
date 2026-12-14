@@ -11,7 +11,7 @@ pnpm check
 ```
 
 `pnpm check` runs Biome lint/format checks, offline documentation-link validation,
-Turborepo package typechecks, root tooling typechecks, and Vitest with V8 coverage.
+Turborepo package typechecks, root tooling typechecks, Vitest with V8 coverage, and TypeScript compilation to each package’s `dist/`.
 `pnpm format` applies formatting. `pnpm test:watch` starts Vitest in watch mode.
 `pnpm audit:deps` is available locally and is non-blocking in CI.
 
@@ -19,7 +19,8 @@ All apps and packages are private placeholders with empty exports; nothing is
 published or runnable yet. Platform types are deliberately opt-in: pure core
 has neither Node nor Workers globals. Shared compiler regression tests exercise
 strict null checks, checked indexing, exact optional properties, and implicit any,
-including a valid narrowed program so a broken compiler cannot pass by rejecting
+complete return paths, explicit index-signature access, and resolved side-effect
+imports, including a valid narrowed program so a broken compiler cannot pass by rejecting
 everything. These are tooling tests, not application/security/conformance tests.
 
 Coverage reports go to `coverage/`. Package entry points have no runtime behavior; no product coverage is claimed. PR 2 must add core behavior/property tests and an
@@ -42,3 +43,7 @@ CodeQL, and a non-blocking dependency audit. CodeQL alone uses GitHub's automati
 scoped token for security-event upload. No deploy/release workflow or resources
 exist. Add Workers integration, conformance, E2E, and security regression gates
 alongside the real features they exercise; never mark missing features as passing.
+
+`pnpm build` compiles the ten empty app/package entry points to JavaScript.
+The config package contains shared JSON only and has no compilation task.
+These build artifacts are scaffolding, not runnable products.

@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 function compile(source: string) {
@@ -11,14 +12,18 @@ function compile(source: string) {
     writeFileSync(
       join(directory, "tsconfig.json"),
       JSON.stringify({
-        extends: resolve("packages/config/tsconfig.json"),
+        extends: fileURLToPath(
+          new URL("../packages/config/tsconfig.json", import.meta.url),
+        ),
         files: ["fixture.ts"],
       }),
     );
     const result = spawnSync(
       process.execPath,
       [
-        resolve("node_modules/typescript/bin/tsc"),
+        fileURLToPath(
+          new URL("../node_modules/typescript/bin/tsc", import.meta.url),
+        ),
         "--project",
         join(directory, "tsconfig.json"),
         "--pretty",
@@ -54,6 +59,21 @@ describe("shared compiler safety guarantees", () => {
       "no implicit any",
       "export function identity(value) { return value; }",
       7006,
+    ],
+    [
+      "complete return paths",
+      "export function choose(flag: boolean) { if (flag) return 1; }",
+      7030,
+    ],
+    [
+      "explicit index signature access",
+      "const values: Record<string, number> = {}; export const value = values.missing;",
+      4111,
+    ],
+    [
+      "resolved side-effect imports",
+      'import "./missing-module.js"; export {};',
+      2882,
     ],
   ] as const)("rejects %s", (_name, source, code) => {
     const result = compile(source);

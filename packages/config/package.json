@@ -6,5 +6,6 @@
   "exports": {
     "./tsconfig.json": "./tsconfig.json",
     "./biome.json": "./biome.json"
-  }
+  },
+  "license": "MIT"
 }
