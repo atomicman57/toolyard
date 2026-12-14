@@ -29,3 +29,13 @@ Migration 0001 was generated with Drizzle, then its copy SELECT was corrected
 to initialize the new `rotated_at` column as NULL (the old table has no such
 column). Existing rows must satisfy the new envelope length constraints; invalid
 rows fail migration rather than being silently discarded.
+
+All create/update paths validate server URLs, including enabling an existing
+row. D1 additionally requires HTTPS URLs and blob-typed envelope columns.
+Rotation persistence rejects key-version downgrades before its compare-and-swap.
+The root test compiler retains DOM because it follows imports into the shared
+vault WebCrypto implementation (`CryptoKey` and `AesKeyAlgorithm`). Node globals
+alone do not provide those full interfaces; Workers exports differ from the
+standard WebCrypto types. Package builds already use the same DOM definitions.
+Removing DOM was verified to fail root typechecking; no UI/browser dependency is
+introduced by retaining these compile-time types.

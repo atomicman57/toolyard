@@ -210,7 +210,7 @@ describe("D1 scoped repositories", () => {
     for (const name of ["", "   ", "x".repeat(129)])
       await expect(
         provisionWorkspace(db, "invalid-name", name),
-      ).rejects.toThrow("invalid_scope");
+      ).rejects.toThrow("invalid_workspace_name");
   });
   it.each(["iv", "wrapIv", "wrappedDek"] as const)(
     "enforces %s length in D1",
@@ -290,4 +290,67 @@ describe("D1 scoped repositories", () => {
       provisionWorkspace(db, "workspace-a", "Fake duplicate"),
     ).rejects.toMatchObject({ code: "write_failed" });
   });
+});
+
+it("validates every server mutation, including enabling legacy unsafe rows", async () => {
+  await a.servers.create(server("updates"));
+  await expect(
+    a.servers.update("updates", { url: "https://x.lan" }),
+  ).rejects.toThrow("write_failed");
+  expect(
+    await a.servers.update("missing", { url: "https://example.com" }),
+  ).toBe(false);
+  expect(await b.servers.update("updates", { enabled: true })).toBe(false);
+  await db
+    .prepare("UPDATE servers SET url = ? WHERE workspace_id = ? AND id = ?")
+    .bind("https://x.local", "workspace-a", "updates")
+    .run();
+  await expect(a.servers.setEnabled("updates", true)).rejects.toThrow(
+    "write_failed",
+  );
+  await expect(
+    a.servers.update("updates", { displayName: "Renamed" }),
+  ).rejects.toThrow("write_failed");
+  expect(
+    await a.servers.update("updates", { url: "https://safe.example/mcp" }),
+  ).toBe(true);
+  expect(await a.servers.setEnabled("updates", true)).toBe(true);
+  await expect(
+    db
+      .prepare(
+        "UPDATE servers SET url = 'http://example.com' WHERE id = 'updates'",
+      )
+      .run(),
+  ).rejects.toThrow();
+});
+it("SQL rejects text envelopes even with the correct byte lengths", async () => {
+  await a.servers.create(server("blob-types"));
+  await a.secrets.put(secret("blob-types"), 1);
+  for (const [column, length] of [
+    ["iv", 12],
+    ["wrap_iv", 12],
+    ["wrapped_dek", 48],
+    ["ciphertext", 16],
+  ] as const) {
+    await expect(
+      db
+        .prepare(
+          `UPDATE secrets SET ${column} = ? WHERE workspace_id = ? AND server_id = ?`,
+        )
+        .bind("x".repeat(length), "workspace-a", "blob-types")
+        .run(),
+    ).rejects.toThrow();
+  }
+  const previous = await a.secrets.get("blob-types", "bearer");
+  if (!previous) throw new Error("missing fixture");
+  await a.secrets.rewrap("blob-types", "bearer", previous, {
+    ...previous,
+    keyVersion: 2,
+  });
+  const rotated = await a.secrets.get("blob-types", "bearer");
+  if (!rotated) throw new Error("missing fixture");
+  await expect(
+    a.secrets.rewrap("blob-types", "bearer", rotated, previous),
+  ).rejects.toThrow("write_failed");
+  expect((await a.secrets.get("blob-types", "bearer"))?.keyVersion).toBe(2);
 });

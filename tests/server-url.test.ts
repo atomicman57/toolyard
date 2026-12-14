@@ -4,6 +4,9 @@ import { validServerUrl } from "../packages/db/src/url";
 describe("server URL admission", () => {
   it.each([
     "http://example.com",
+    "https://example.com/#fragment",
+    "https://x.lan",
+    "https://x.corp",
     "https://user:pass@example.com",
     "invalid",
     "https://localhost",

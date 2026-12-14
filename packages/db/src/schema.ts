@@ -51,6 +51,7 @@ export const servers = sqliteTable(
       "servers_auth_kind",
       sql`${t.authKind} in ('none','bearer','header','oauth')`,
     ),
+    check("servers_https", sql`${t.url} is null or ${t.url} like 'https://%'`),
     check("servers_enabled", sql`${t.enabled} in (0,1)`),
     check(
       "servers_endpoint",
@@ -80,9 +81,19 @@ export const secrets = sqliteTable(
       columns: [t.workspaceId, t.serverId],
       foreignColumns: [servers.workspaceId, servers.id],
     }).onDelete("cascade"),
+    check("secrets_ciphertext_blob", sql`typeof(${t.ciphertext}) = 'blob'`),
     check("secrets_key_version", sql`${t.keyVersion} > 0`),
-    check("secrets_iv_length", sql`length(${t.iv}) = 12`),
-    check("secrets_wrap_iv_length", sql`length(${t.wrapIv}) = 12`),
-    check("secrets_wrapped_dek_length", sql`length(${t.wrappedDek}) = 48`),
+    check(
+      "secrets_iv_length",
+      sql`typeof(${t.iv}) = 'blob' and length(${t.iv}) = 12`,
+    ),
+    check(
+      "secrets_wrap_iv_length",
+      sql`typeof(${t.wrapIv}) = 'blob' and length(${t.wrapIv}) = 12`,
+    ),
+    check(
+      "secrets_wrapped_dek_length",
+      sql`typeof(${t.wrappedDek}) = 'blob' and length(${t.wrappedDek}) = 48`,
+    ),
   ],
 );
