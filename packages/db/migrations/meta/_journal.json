@@ -22,6 +22,13 @@
       "when": 1797287925445,
       "tag": "0002_superb_johnny_storm",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797288392280,
+      "tag": "0003_loose_eternity",
+      "breakpoints": true
     }
   ]
 }

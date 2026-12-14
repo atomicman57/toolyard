@@ -4,7 +4,8 @@ import ipaddr from "ipaddr.js";
 export function validServerUrl(value: string): boolean {
   try {
     const url = new URL(value);
-    if (url.protocol !== "https:" || url.username || url.password) return false;
+    if (url.protocol !== "https:" || url.username || url.password || url.hash)
+      return false;
     const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
     if (ipaddr.isValid(host)) {
       const address = ipaddr.process(host);
@@ -12,7 +13,7 @@ export function validServerUrl(value: string): boolean {
     }
     return (
       host.includes(".") &&
-      !/(^|\.)(localhost|local|internal|home\.arpa)$/.test(host)
+      !/(^|\.)(localhost|lan|corp|local|internal|home\.arpa)$/.test(host)
     );
   } catch {
     return false;

@@ -22,6 +22,7 @@ export class RepositoryError extends Error {
   constructor(
     readonly code:
       | "invalid_scope"
+      | "invalid_workspace_name"
       | "write_failed"
       | "read_failed"
       | "not_found",
@@ -46,7 +47,7 @@ export async function provisionWorkspace(
 ): Promise<void> {
   const scope = workspaceScope(id);
   if (!name.trim() || name.length > 128)
-    throw new RepositoryError("invalid_scope");
+    throw new RepositoryError("invalid_workspace_name");
   try {
     await drizzle(binding)
       .insert(workspaces)
@@ -125,17 +126,58 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
             throw new RepositoryError("write_failed");
           await db.insert(servers).values({ ...input, workspaceId });
         }),
+      update: (
+        id: string,
+        input: Partial<Omit<NewServer, "id" | "createdAt">>,
+      ): Promise<boolean> =>
+        write(async () => {
+          const current = await db
+            .select()
+            .from(servers)
+            .where(serverWhere(id))
+            .get();
+          if (!current) return false;
+          const next = { ...current, ...input };
+          if (next.url != null && !validServerUrl(next.url))
+            throw new RepositoryError("write_failed");
+          return (
+            (
+              await db
+                .update(servers)
+                .set({
+                  slug: next.slug,
+                  displayName: next.displayName,
+                  transport: next.transport,
+                  url: next.url,
+                  connectorId: next.connectorId,
+                  authKind: next.authKind,
+                  enabled: next.enabled,
+                })
+                .where(serverWhere(id))
+                .returning({ id: servers.id })
+            ).length === 1
+          );
+        }),
       setEnabled: (id: string, enabled: boolean): Promise<boolean> =>
-        write(
-          async () =>
+        write(async () => {
+          const current = await db
+            .select()
+            .from(servers)
+            .where(serverWhere(id))
+            .get();
+          if (!current) return false;
+          if (current.url != null && !validServerUrl(current.url))
+            throw new RepositoryError("write_failed");
+          return (
             (
               await db
                 .update(servers)
                 .set({ enabled })
                 .where(serverWhere(id))
                 .returning({ id: servers.id })
-            ).length === 1,
-        ),
+            ).length === 1
+          );
+        }),
       remove: (id: string): Promise<boolean> =>
         write(
           async () =>
@@ -190,8 +232,13 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
         next: Pick<Secret, "wrappedDek" | "wrapIv" | "keyVersion">,
         rotatedAt: number = Date.now(),
       ): Promise<boolean> =>
-        write(
-          async () =>
+        write(async () => {
+          if (
+            !Number.isSafeInteger(next.keyVersion) ||
+            next.keyVersion < previous.keyVersion
+          )
+            throw new RepositoryError("write_failed");
+          return (
             (
               await db
                 .update(secrets)
@@ -209,8 +256,9 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
                   ),
                 )
                 .returning({ field: secrets.field })
-            ).length === 1,
-        ),
+            ).length === 1
+          );
+        }),
     },
   };
 }
