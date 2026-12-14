@@ -15,15 +15,17 @@ Turborepo package typechecks, root tooling typechecks, Vitest with V8 coverage, 
 `pnpm format` applies formatting. `pnpm test:watch` starts Vitest in watch mode.
 `pnpm audit:deps` is available locally and is non-blocking in CI.
 
-All apps and packages are private placeholders with empty exports; nothing is
-published or runnable yet. Platform types are deliberately opt-in: pure core
+The db and vault packages now implement scoped local D1 storage and WebCrypto
+encryption. Other apps/packages remain private placeholders; nothing is published
+or deployed. Platform types are deliberately opt-in: pure core
 has neither Node nor Workers globals. Shared compiler regression tests exercise
 strict null checks, checked indexing, exact optional properties, and implicit any,
 complete return paths, explicit index-signature access, and resolved side-effect
 imports, including a valid narrowed program so a broken compiler cannot pass by rejecting
 everything. These are tooling tests, not application/security/conformance tests.
 
-Coverage reports go to `coverage/`. Package entry points have no runtime behavior; no product coverage is claimed. PR 2 must add core behavior/property tests and an
+Coverage reports go to `coverage/`. Storage and vault regressions run with local
+Miniflare D1 and WebCrypto. PR 2 must add core behavior/property tests and an
 enforced 100% branch threshold once executable core code exists.
 
 ## Package boundaries and future CI
@@ -44,6 +46,12 @@ scoped token for security-event upload. No deploy/release workflow or resources
 exist. Add Workers integration, conformance, E2E, and security regression gates
 alongside the real features they exercise; never mark missing features as passing.
 
-`pnpm build` compiles the ten empty app/package entry points to JavaScript.
+`pnpm build` compiles package entry points to JavaScript.
 The config package contains shared JSON only and has no compilation task.
-These build artifacts are scaffolding, not runnable products.
+The gateway is still scaffolding.
+
+`pnpm lint` includes a structural SQL-boundary guard: database imports and SQL
+query methods belong in `packages/db`, with exceptions for test files that seed
+local databases. It is a development check, not a replacement for authorization.
+Use `pnpm db:generate` after schema changes and review the generated migration.
+See [ADR-0002](adr/0002-cloudflare-hosting-and-d1.md) for scope and vault decisions.

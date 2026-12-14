@@ -1,0 +1,88 @@
+import { sql } from "drizzle-orm";
+import {
+  check,
+  customType,
+  foreignKey,
+  integer,
+  primaryKey,
+  sqliteTable,
+  text,
+  unique,
+} from "drizzle-orm/sqlite-core";
+
+// Uint8Array keeps stored envelopes interoperable with WebCrypto without Node Buffer globals.
+const binary = customType<{
+  data: Uint8Array<ArrayBuffer>;
+  driverData: ArrayBuffer | number[];
+}>({
+  dataType: () => "blob",
+  toDriver: (value) => new Uint8Array(value).buffer,
+  fromDriver: (value) => new Uint8Array(value),
+});
+// Composite keys make ownership part of every relationship, including vault rows.
+export const workspaces = sqliteTable("workspaces", {
+  id: text("id").primaryKey().notNull(),
+  name: text("name").notNull(),
+});
+
+export const servers = sqliteTable(
+  "servers",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id),
+    id: text("id").notNull(),
+    slug: text("slug").notNull(),
+    displayName: text("display_name").notNull(),
+    transport: text("transport", { enum: ["http", "connector"] }).notNull(),
+    url: text("url"),
+    connectorId: text("connector_id"),
+    authKind: text("auth_kind", {
+      enum: ["none", "bearer", "header", "oauth"],
+    }).notNull(),
+    enabled: integer("enabled", { mode: "boolean" }).notNull().default(false),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.id] }),
+    unique().on(t.workspaceId, t.slug),
+    check("servers_transport", sql`${t.transport} in ('http','connector')`),
+    check(
+      "servers_auth_kind",
+      sql`${t.authKind} in ('none','bearer','header','oauth')`,
+    ),
+    check("servers_enabled", sql`${t.enabled} in (0,1)`),
+    check(
+      "servers_endpoint",
+      sql`(${t.transport} = 'http' and ${t.url} is not null and ${t.connectorId} is null) or (${t.transport} = 'connector' and ${t.url} is null and ${t.connectorId} is not null)`,
+    ),
+  ],
+);
+
+export const secrets = sqliteTable(
+  "secrets",
+  {
+    workspaceId: text("workspace_id").notNull(),
+    serverId: text("server_id").notNull(),
+    field: text("field").notNull(),
+    ciphertext: binary("ciphertext").notNull(),
+    iv: binary("iv").notNull(),
+    wrappedDek: binary("wrapped_dek").notNull(),
+    wrapIv: binary("wrap_iv").notNull(),
+    keyVersion: integer("key_version").notNull(),
+    expiresAt: integer("expires_at"),
+    updatedAt: integer("updated_at").notNull(),
+    rotatedAt: integer("rotated_at"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.serverId, t.field] }),
+    foreignKey({
+      columns: [t.workspaceId, t.serverId],
+      foreignColumns: [servers.workspaceId, servers.id],
+    }).onDelete("cascade"),
+    check("secrets_key_version", sql`${t.keyVersion} > 0`),
+    check("secrets_iv_length", sql`length(${t.iv}) = 12`),
+    check("secrets_wrap_iv_length", sql`length(${t.wrapIv}) = 12`),
+    check("secrets_wrapped_dek_length", sql`length(${t.wrappedDek}) = 48`),
+  ],
+);

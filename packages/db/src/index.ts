@@ -1,1 +1,192 @@
-export {};
+import type { D1Database } from "@cloudflare/workers-types";
+import { and, asc, eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/d1";
+import { secrets, servers, workspaces } from "./schema";
+import { validServerUrl } from "./url";
+
+const issuedScopes = new WeakSet<WorkspaceScope>();
+const scopeBrand: unique symbol = Symbol("WorkspaceScope");
+/** Construct only from a verified admin session or authenticated agent, never request data. */
+export interface WorkspaceScope {
+  readonly workspaceId: string;
+  readonly [scopeBrand]: true;
+}
+export function workspaceScope(workspaceId: string): WorkspaceScope {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(workspaceId))
+    throw new RepositoryError("invalid_scope");
+  const scope = Object.freeze({ workspaceId, [scopeBrand]: true as const });
+  issuedScopes.add(scope);
+  return scope;
+}
+export class RepositoryError extends Error {
+  constructor(
+    readonly code:
+      | "invalid_scope"
+      | "write_failed"
+      | "read_failed"
+      | "not_found",
+  ) {
+    super(`Repository operation failed: ${code}`);
+    this.name = "RepositoryError";
+  }
+}
+export type Server = typeof servers.$inferSelect;
+export type NewServer = Omit<typeof servers.$inferInsert, "workspaceId">;
+export type Secret = typeof secrets.$inferSelect;
+export type NewSecret = Omit<
+  typeof secrets.$inferInsert,
+  "workspaceId" | "updatedAt" | "rotatedAt"
+>;
+
+/** Trusted provisioning only; deliberately separate from workspace-scoped request repositories. */
+export async function provisionWorkspace(
+  binding: D1Database,
+  id: string,
+  name: string,
+): Promise<void> {
+  const scope = workspaceScope(id);
+  if (!name.trim() || name.length > 128)
+    throw new RepositoryError("invalid_scope");
+  try {
+    await drizzle(binding)
+      .insert(workspaces)
+      .values({ id: scope.workspaceId, name });
+  } catch {
+    throw new RepositoryError("write_failed");
+  }
+}
+
+/** No database handle or unscoped query builder escapes this factory. */
+export function repositories(binding: D1Database, scope: WorkspaceScope) {
+  if (!issuedScopes.has(scope)) throw new RepositoryError("invalid_scope");
+  const db = drizzle(binding);
+  const workspaceId = scope.workspaceId;
+  const serverWhere = (id: string) =>
+    and(eq(servers.workspaceId, workspaceId), eq(servers.id, id));
+  const secretWhere = (serverId: string, field: string) =>
+    and(
+      eq(secrets.workspaceId, workspaceId),
+      eq(secrets.serverId, serverId),
+      eq(secrets.field, field),
+    );
+  async function read<T>(operation: () => Promise<T>): Promise<T> {
+    try {
+      return await operation();
+    } catch {
+      throw new RepositoryError("read_failed");
+    }
+  }
+  async function write<T>(operation: () => Promise<T>): Promise<T> {
+    try {
+      return await operation();
+    } catch {
+      throw new RepositoryError("write_failed");
+    }
+  }
+  return {
+    servers: {
+      list: (): Promise<Server[]> =>
+        read(() =>
+          db
+            .select()
+            .from(servers)
+            .where(eq(servers.workspaceId, workspaceId))
+            .orderBy(asc(servers.slug)),
+        ),
+      get: (id: string): Promise<Server | undefined> =>
+        read(() => db.select().from(servers).where(serverWhere(id)).get()),
+      create: (input: NewServer): Promise<void> =>
+        write(async () => {
+          if (input.url != null && !validServerUrl(input.url))
+            throw new RepositoryError("write_failed");
+          await db.insert(servers).values({ ...input, workspaceId });
+        }),
+      setEnabled: (id: string, enabled: boolean): Promise<boolean> =>
+        write(
+          async () =>
+            (
+              await db
+                .update(servers)
+                .set({ enabled })
+                .where(serverWhere(id))
+                .returning({ id: servers.id })
+            ).length === 1,
+        ),
+      remove: (id: string): Promise<boolean> =>
+        write(
+          async () =>
+            (
+              await db
+                .delete(servers)
+                .where(serverWhere(id))
+                .returning({ id: servers.id })
+            ).length === 1,
+        ),
+    },
+    secrets: {
+      get: (serverId: string, field: string): Promise<Secret | undefined> =>
+        read(() =>
+          db.select().from(secrets).where(secretWhere(serverId, field)).get(),
+        ),
+      put: (input: NewSecret, updatedAt: number): Promise<void> =>
+        write(async () => {
+          // The composite FK rejects a server from another workspace even on writes.
+          await db
+            .insert(secrets)
+            .values({ ...input, workspaceId, updatedAt })
+            .onConflictDoUpdate({
+              target: [secrets.workspaceId, secrets.serverId, secrets.field],
+              set: {
+                ciphertext: input.ciphertext,
+                iv: input.iv,
+                wrappedDek: input.wrappedDek,
+                wrapIv: input.wrapIv,
+                keyVersion: input.keyVersion,
+                expiresAt: input.expiresAt ?? null,
+                updatedAt,
+                rotatedAt: null,
+              },
+            });
+        }),
+      remove: (serverId: string, field: string): Promise<boolean> =>
+        write(
+          async () =>
+            (
+              await db
+                .delete(secrets)
+                .where(secretWhere(serverId, field))
+                .returning({ field: secrets.field })
+            ).length === 1,
+        ),
+      /** Compare-and-swap prevents a rotation racing a credential refresh from overwriting it. */
+      rewrap: (
+        serverId: string,
+        field: string,
+        previous: Pick<Secret, "wrappedDek" | "keyVersion">,
+        next: Pick<Secret, "wrappedDek" | "wrapIv" | "keyVersion">,
+        rotatedAt: number = Date.now(),
+      ): Promise<boolean> =>
+        write(
+          async () =>
+            (
+              await db
+                .update(secrets)
+                .set({
+                  wrappedDek: next.wrappedDek,
+                  wrapIv: next.wrapIv,
+                  keyVersion: next.keyVersion,
+                  rotatedAt,
+                })
+                .where(
+                  and(
+                    secretWhere(serverId, field),
+                    eq(secrets.keyVersion, previous.keyVersion),
+                    eq(secrets.wrappedDek, previous.wrappedDek),
+                  ),
+                )
+                .returning({ field: secrets.field })
+            ).length === 1,
+        ),
+    },
+  };
+}
