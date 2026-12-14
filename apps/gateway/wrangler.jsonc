@@ -2,12 +2,44 @@
   "name": "toolyard-gateway",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
-  "compatibility_flags": ["nodejs_compat"],
+  // AsyncLocalStorage is the only Node API the bundle imports (Agents request
+  // context). nodejs_als exposes just that, not the whole nodejs_compat surface.
+  "compatibility_flags": ["nodejs_als"],
+  // No public *.workers.dev route and no per-version preview URLs: the gateway is
+  // reachable only through routes the deployment owner configures explicitly.
+  "workers_dev": false,
+  "preview_urls": false,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "toolyard",
+      // Placeholder. The owner's private deployment supplies its own database ID;
+      // the public repository never names a real account resource.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "../../packages/db/migrations"
+    }
+  ],
+  // Keep every period equal to RATE_LIMIT_PERIOD_SECONDS (app.ts), which is
+  // returned as Retry-After. Keys are workspace-scoped; client keys use the
+  // address for IPv4 and the /64 network for IPv6.
   "ratelimits": [
     {
-      "name": "AUTH_LIMITER",
+      // All requests, before any D1 read: bounds database load per client.
+      "name": "CLIENT_LIMITER",
       "namespace_id": "1001",
-      "simple": { "limit": 60, "period": 60 }
+      "simple": { "limit": 600, "period": 60 }
+    },
+    {
+      // Strict: missing, malformed or rejected credentials per client.
+      "name": "AUTH_LIMITER",
+      "namespace_id": "1002",
+      "simple": { "limit": 10, "period": 60 }
+    },
+    {
+      // Looser: authenticated requests per agent.
+      "name": "AGENT_LIMITER",
+      "namespace_id": "1003",
+      "simple": { "limit": 300, "period": 60 }
     }
   ]
 }
