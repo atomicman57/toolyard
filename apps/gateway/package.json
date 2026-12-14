@@ -15,7 +15,6 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@modelcontextprotocol/core": "2.4.0",
     "@modelcontextprotocol/server": "2.4.0",
     "@toolyard/core": "workspace:*",
     "@toolyard/db": "workspace:*",

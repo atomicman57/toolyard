@@ -22,6 +22,7 @@ describe("outbound admission and address-pinned transport", () => {
     "https://public.example:8443",
     "https://user@public.example",
     "https://public.example/#fragment",
+    "https://public.example/#",
   ])("rejects %s", (url) => {
     expect(() => outboundUrl(url)).toThrow();
   });
