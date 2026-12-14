@@ -17,7 +17,7 @@ export function outboundUrl(value: string): URL {
     url.hash ||
     value.includes("#") ||
     (url.port && url.port !== "443") ||
-    !host.includes(".") ||
+    (!ipaddr.isValid(host) && !host.includes(".")) ||
     /(^|\.)(localhost|lan|corp|local|internal|home\.arpa)$/.test(host) ||
     (ipaddr.isValid(host) && !publicAddress(host))
   )
