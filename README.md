@@ -1,6 +1,6 @@
 # Toolyard
 
-One MCP endpoint for all your servers. Per-agent scopes, an encrypted vault,
+Planned: one MCP endpoint for all your servers. Per-agent scopes, an encrypted vault,
 human approval for risky tools, and a full audit trail.
 
 **Status: planning and scaffolding.** No gateway, dashboard, CLI, hosted demo,
@@ -28,13 +28,7 @@ No Cloudflare resources are provisioned by this scaffold.
 
 ## Non-goals
 
-- Not a multi-tenant SaaS: one owner per deployment. `workspace_id` scopes data and ephemeral demo sandboxes, not seats.
-- Not an MCP server registry or marketplace; no automatic installation of third-party servers.
-- No A2A, REST-to-MCP, or gRPC translation.
-- No LLM inside the gateway: no smart routing or AI guardrail model. Policy is deterministic code.
-- No prompt or resource aggregation in v0.1; tools only.
-- No Kubernetes or Helm. Cloudflare is the only v0.1 deploy target; Node/Docker comes later.
-- No prompt-injection detector. Defense is containment, scoping, and approval.
+See the canonical [non-goals in ADR-0001](docs/adr/0001-why-toolyard.md#non-goals).
 
 ## Prior art
 

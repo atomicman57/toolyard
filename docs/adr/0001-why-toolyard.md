@@ -24,12 +24,14 @@ Real connectors begin after v0.1.0 in a separate private owner deployment.
 
 ## Alternatives and sources
 
-- [IBM ContextForge](https://github.com/IBM/mcp-context-forge): consider it for enterprise gateway requirements and broader protocol integration.
-- [MCPJungle](https://github.com/mcpjungle/MCPJungle): consider it for straightforward self-hosted MCP server management.
-- [1MCP](https://github.com/1mcp-app/agent): consider it for consolidating MCP servers for coding agents.
-- [MetaMCP](https://github.com/metatool-ai/metamcp): related work on MCP aggregation and namespaces. Toolyard will enforce workspace authorization in one scoped repository layer.
+These are scope choices for this project, not claims that other gateways lack a capability:
 
-These projects inform the design; no code is copied from them. Toolyard's planned focus is argument-bound approval, definition quarantine, an outbound local connector, encrypted downstream credentials, and a small auditable codebase. These are goals, not claims of shipped functionality or superiority.
+- [IBM ContextForge](https://github.com/IBM/mcp-context-forge): rejected as the starting point because its enterprise and protocol breadth exceeds this small single-owner scope.
+- [MCPJungle](https://github.com/mcpjungle/MCPJungle): rejected as the starting point because server-management reuse is less central here than studying the approval and policy path end to end.
+- [1MCP](https://github.com/1mcp-app/agent): rejected as the starting point because consolidation alone does not meet this project's goal of owning a small auditable approval implementation.
+- [MetaMCP](https://github.com/metatool-ai/metamcp): rejected as the starting point because adapting a broader aggregation product would expand the code this project must inspect and maintain.
+
+No code is copied from these projects. Prefer them when they already fit the user's needs.
 
 ## Non-goals
 
@@ -51,3 +53,6 @@ they already satisfy the user's needs. No production-readiness claim is made.
 The owner writes core policy/canonicalization/naming (PR 2), both OAuth directions
 (PR 7), approvals (PR 8), and the threat model. Other work must preserve those
 boundaries. Tests and independent review must precede security claims.
+
+See the [open threat-model questions](../../SECURITY.md#open-threat-model-questions)
+for unresolved egress, rate-limit, key-custody, and retention decisions.
