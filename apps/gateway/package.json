@@ -7,9 +7,11 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "typecheck": "tsc --project tsconfig.json"
+    "typecheck": "tsc --project tsconfig.json",
+    "build": "tsc --project tsconfig.json --noEmit false --outDir dist --rootDir src"
   },
   "devDependencies": {
     "@toolyard/config": "workspace:*"
-  }
+  },
+  "license": "MIT"
 }
