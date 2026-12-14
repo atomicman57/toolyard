@@ -8,20 +8,25 @@
   },
   "scripts": {
     "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
-    "lint": "biome ci . && python3 scripts/check_docs.py",
+    "lint": "biome ci . && python3 scripts/check_docs.py && node scripts/check-db-boundaries.mjs",
     "format": "biome check --write .",
     "typecheck": "turbo run typecheck && tsc --project tsconfig.json",
     "test": "vitest run --coverage",
     "test:watch": "vitest",
     "audit:deps": "pnpm audit --audit-level high",
-    "build": "turbo run build"
+    "build": "turbo run build",
+    "db:generate": "drizzle-kit generate"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
+    "@cloudflare/workers-types": "5.20261210.1",
     "@types/node": "24.10.1",
     "@vitest/coverage-v8": "5.1.2",
+    "drizzle-kit": "0.31.11",
+    "miniflare": "5.20261208.1",
     "turbo": "2.11.14",
     "typescript": "7.0.2",
+    "typescript-api": "npm:typescript@5.9.3",
     "vitest": "5.1.2"
   },
   "type": "module",
