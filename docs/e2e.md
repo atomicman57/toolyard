@@ -25,9 +25,8 @@ therefore proves what the admin routes do, not how an owner signs in.
 
 Each test issues its own agent and profile, so any one can run alone
 (`pnpm test:e2e -t "rotates a key"`). Setup applies every checked-in migration to
-a fresh local D1, registers an HTTPS upstream through the admin route, seals its
-synthetic bearer with the vault, then syncs and approves its tools. There is no
-public secret-ingestion API. After every test, all responses (including streamed
+a fresh local D1, then registers an HTTPS upstream, stores its synthetic bearer,
+syncs it and approves its tools, all through the admin API. After every test, all responses (including streamed
 chunks) and captured worker logs are checked for the upstream bearer; a log probe
 proves that capture is active.
 

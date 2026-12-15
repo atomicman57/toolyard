@@ -73,12 +73,19 @@ const largeResult = createMcpHandler(() => {
 });
 export default {
   async fetch(request: Request): Promise<Response> {
-    if (
-      request.headers.get("Authorization") !==
-      "Bearer fake-downstream-credential"
-    )
-      return new Response(null, { status: 401 });
     const url = new URL(request.url);
+    // One host, three ways to authenticate. Each refuses the others' credentials,
+    // so a gateway that sends the wrong one (or any, to the open server) fails.
+    const authorization = request.headers.get("Authorization");
+    const apiKey = request.headers.get("X-Api-Key");
+    const admitted =
+      url.pathname === "/open/mcp"
+        ? authorization === null && apiKey === null
+        : url.pathname === "/header/mcp"
+          ? authorization === null && apiKey === "fake-header-credential"
+          : authorization === "Bearer fake-downstream-credential" &&
+            apiKey === null;
+    if (!admitted) return new Response(null, { status: 401 });
     if (url.pathname === "/__listeners")
       return Response.json({
         modern: Number(

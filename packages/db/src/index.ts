@@ -472,6 +472,68 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
         read(() =>
           db.select().from(secrets).where(secretWhere(serverId, field)).get(),
         ),
+      /** Every server's secret fields, without their contents, in one read. */
+      fields: (): Promise<
+        Array<Pick<Secret, "serverId" | "field" | "expiresAt">>
+      > =>
+        read(() =>
+          db
+            .select({
+              serverId: secrets.serverId,
+              field: secrets.field,
+              expiresAt: secrets.expiresAt,
+            })
+            .from(secrets)
+            .where(eq(secrets.workspaceId, workspaceId)),
+        ),
+      /** A server and its secrets as they stood at one moment. D1 runs a batch in
+       * one transaction, so an endpoint change can't separate the two reads.
+       */
+      snapshot: (
+        serverId: string,
+      ): Promise<{ server: Server | undefined; secrets: Secret[] }> =>
+        read(async () => {
+          const [found, stored] = await db.batch([
+            db.select().from(servers).where(serverWhere(serverId)),
+            db
+              .select()
+              .from(secrets)
+              .where(
+                and(
+                  eq(secrets.workspaceId, workspaceId),
+                  eq(secrets.serverId, serverId),
+                ),
+              ),
+          ]);
+          return { server: found[0], secrets: stored };
+        }),
+      /** Replaces everything stored for a server in one batch, so a credential
+       * under an old header name never lingers beside the new one. An empty list
+       * clears the server.
+       */
+      replace: (
+        serverId: string,
+        input: readonly Omit<NewSecret, "serverId">[],
+        updatedAt: number,
+      ): Promise<void> =>
+        write(async () => {
+          const clear = db
+            .delete(secrets)
+            .where(
+              and(
+                eq(secrets.workspaceId, workspaceId),
+                eq(secrets.serverId, serverId),
+              ),
+            );
+          await db.batch([
+            clear,
+            ...input.map((secret) =>
+              db
+                .insert(secrets)
+                .values({ ...secret, workspaceId, serverId, updatedAt }),
+            ),
+          ]);
+        }),
       put: (input: NewSecret, updatedAt: number): Promise<void> =>
         write(async () => {
           // The composite FK rejects a server from another workspace even on writes.

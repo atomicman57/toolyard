@@ -18,8 +18,8 @@ interface Rule {
 }
 
 /** One local gateway plus the admin and SDK helpers every scenario needs. The
- * harness provisions workspaces, registers the upstream through /admin/servers
- * and seals its bearer with the vault repository.
+ * harness provisions workspaces, then registers the upstream and stores its bearer
+ * through /admin/servers.
  */
 export async function e2eSandbox() {
   const sandbox = await registryHarness({ nativeLimiter: true });
