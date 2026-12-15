@@ -60,7 +60,8 @@ export class TestApprovalDO extends ApprovalDO {
             ["encrypt", "decrypt"],
           ),
       },
-      ttlMs: 1500,
+      ttlMs: this.ctx.id.name?.startsWith("quota") ? 600_000 : 1500,
+      ...(this.ctx.id.name === "retention" ? { retentionMs: 50 } : {}),
       ...((this.env as { EVENTS?: Queue<GatewayEvent> }).EVENTS
         ? { events: (this.env as { EVENTS: Queue<GatewayEvent> }).EVENTS }
         : {}),

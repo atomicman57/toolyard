@@ -1,3 +1,4 @@
+import type { DurableObjectId } from "@cloudflare/workers-types";
 import { agentOAuth } from "../../apps/gateway/src/agent-oauth";
 import {
   createGateway,
@@ -100,10 +101,32 @@ export default {
         },
       };
     };
+    // `x-test-lost-completion` drops a call's completion on both of its paths.
+    const { EVENTS, REGISTRY } = env;
+    const lost =
+      request.headers.has("x-test-lost-completion") && EVENTS && REGISTRY
+        ? {
+            EVENTS: {
+              send: async () => {
+                throw new Error("synthetic queue failure");
+              },
+            } as unknown as typeof EVENTS,
+            REGISTRY: {
+              idFromName: (name: string) => REGISTRY.idFromName(name),
+              get: (id: DurableObjectId) => ({
+                fetch: async (url: string, init?: { body?: string }) =>
+                  init?.body?.includes(":finished")
+                    ? new Response(null, { status: 503 })
+                    : REGISTRY.get(id).fetch(url, init as never),
+              }),
+            } as unknown as typeof REGISTRY,
+          }
+        : {};
     return application.fetch(
       request,
       {
         ...env,
+        ...lost,
         CLIENT_LIMITER: limiter("CLIENT_LIMITER"),
         AUTH_LIMITER: limiter("AUTH_LIMITER"),
         AGENT_LIMITER: limiter("AGENT_LIMITER"),
