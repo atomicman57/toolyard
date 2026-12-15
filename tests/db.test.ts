@@ -4,6 +4,8 @@ import type { D1Database } from "@cloudflare/workers-types";
 import { Miniflare } from "miniflare";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  InvalidMembershipError,
+  LIMITS,
   type NewSecret,
   provisionWorkspace,
   repositories,
@@ -572,6 +574,87 @@ it("reports active agents in one read, excluding revoked and foreign ones", asyn
     await a.agents.active(["active-1", "revoked-1", "foreign-1", "active-1"]),
   ).toEqual(new Set(["active-1"]));
   expect(await a.agents.active([])).toEqual(new Set());
+});
+describe("agent key changes", () => {
+  const keyHash = (seed: string) =>
+    Buffer.from(seed).toString("hex").padEnd(64, "0");
+  /** The local D1, with `race` run just before the next batch commits. */
+  const racing = (race: () => Promise<unknown>) =>
+    new Proxy(db, {
+      get(target, property) {
+        const value = Reflect.get(target, property);
+        if (property === "batch")
+          return async (...args: Parameters<D1Database["batch"]>) => {
+            await race();
+            return target.batch(...args);
+          };
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  it("audits a rotation or revocation only when its guarded update lands", async () => {
+    await a.agents.create({
+      id: "raced",
+      name: "Synthetic",
+      keyHash: keyHash("raced"),
+      keyPrefix: "ty_live_aaaa",
+      createdAt: 1,
+    });
+    const before = await a.agents.events("raced");
+    // A concurrent revoke lands between the read and the batch.
+    const raced = repositories(
+      racing(() =>
+        db.prepare("UPDATE agents SET revoked_at = 5 WHERE id = 'raced'").run(),
+      ),
+      workspaceScope("workspace-a"),
+    );
+    expect(
+      await raced.agents.rotate(
+        "raced",
+        { keyHash: keyHash("raced-next"), keyPrefix: "ty_live_bbbb" },
+        6,
+      ),
+    ).toBe(false);
+    expect(await a.agents.events("raced")).toEqual(before);
+    expect((await a.agents.get("raced"))?.keyPrefix).toBe("ty_live_aaaa");
+    // An uncontested change still writes its event in the same batch.
+    await a.agents.create({
+      id: "calm",
+      name: "Synthetic",
+      keyHash: keyHash("calm"),
+      keyPrefix: "ty_live_cccc",
+      createdAt: 1,
+    });
+    expect(
+      await a.agents.rotate(
+        "calm",
+        { keyHash: keyHash("calm-next"), keyPrefix: "ty_live_dddd" },
+        8,
+      ),
+    ).toBe(true);
+    expect(await a.agents.revoke("calm", 9)).toBe(true);
+    expect(
+      (await a.agents.events("calm")).map(({ event, keyPrefix, at }) => [
+        event,
+        keyPrefix,
+        at,
+      ]),
+    ).toEqual([
+      ["issued", "ty_live_cccc", 1],
+      ["rotated", "ty_live_dddd", 8],
+      ["revoked", "ty_live_dddd", 9],
+    ]);
+  });
+  it("rejects more memberships than the limit as invalid input", async () => {
+    await expect(
+      a.profiles.assign(
+        "calm",
+        Array.from(
+          { length: LIMITS.membershipsPerAgent + 1 },
+          (_, i) => `profile-${i}`,
+        ),
+      ),
+    ).rejects.toBeInstanceOf(InvalidMembershipError);
+  });
 });
 it("checks more agents than D1's 100 bound parameters in one read", async () => {
   // 128 listeners is the per-workspace stream cap; one parameter per id would

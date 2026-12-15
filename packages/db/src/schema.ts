@@ -3,6 +3,7 @@ import {
   check,
   customType,
   foreignKey,
+  index,
   integer,
   primaryKey,
   sqliteTable,
@@ -177,5 +178,88 @@ export const serverHealth = sqliteTable(
     }).onDelete("cascade"),
     check("health_status", sql`${t.status} in ('up','degraded','down')`),
     check("health_failures", sql`${t.failures} >= 0`),
+  ],
+);
+
+export const profiles = sqliteTable(
+  "profiles",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id),
+    id: text("id").notNull(),
+    name: text("name").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.id] }),
+    unique().on(t.workspaceId, t.name),
+  ],
+);
+export const profileRules = sqliteTable(
+  "profile_rules",
+  {
+    workspaceId: text("workspace_id").notNull(),
+    profileId: text("profile_id").notNull(),
+    id: text("id").notNull(),
+    serverGlob: text("server_glob").notNull(),
+    toolGlob: text("tool_glob").notNull(),
+    effect: text("effect", { enum: ["allow", "deny", "approve"] }).notNull(),
+    priority: integer("priority").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.profileId, t.id] }),
+    foreignKey({
+      columns: [t.workspaceId, t.profileId],
+      foreignColumns: [profiles.workspaceId, profiles.id],
+    }).onDelete("cascade"),
+    check("rule_effect", sql`${t.effect} in ('allow','deny','approve')`),
+    check(
+      "rule_priority",
+      sql`${t.priority} between 0 and 1000 and typeof(${t.priority}) = 'integer'`,
+    ),
+  ],
+);
+export const agentProfiles = sqliteTable(
+  "agent_profiles",
+  {
+    workspaceId: text("workspace_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    profileId: text("profile_id").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.agentId, t.profileId] }),
+    // Profile deletion cascades and membership lookups go by profile.
+    index("agent_profiles_profile").on(t.workspaceId, t.profileId),
+    foreignKey({
+      columns: [t.workspaceId, t.agentId],
+      foreignColumns: [agents.workspaceId, agents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.workspaceId, t.profileId],
+      foreignColumns: [profiles.workspaceId, profiles.id],
+    }).onDelete("cascade"),
+  ],
+);
+/** Append-only key lifecycle trail: issued, rotated, revoked. Stores the display
+ * prefix of the key involved, never the key or its hash.
+ */
+export const agentKeyEvents = sqliteTable(
+  "agent_key_events",
+  {
+    workspaceId: text("workspace_id").notNull(),
+    id: text("id").notNull(),
+    agentId: text("agent_id").notNull(),
+    event: text("event", { enum: ["issued", "rotated", "revoked"] }).notNull(),
+    keyPrefix: text("key_prefix").notNull(),
+    at: integer("at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.id] }),
+    foreignKey({
+      columns: [t.workspaceId, t.agentId],
+      foreignColumns: [agents.workspaceId, agents.id],
+    }).onDelete("cascade"),
+    check("key_event", sql`${t.event} in ('issued','rotated','revoked')`),
+    index("agent_key_events_agent").on(t.workspaceId, t.agentId, t.at),
   ],
 );

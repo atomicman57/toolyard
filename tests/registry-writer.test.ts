@@ -25,16 +25,18 @@ async function sources(directory: string): Promise<string[]> {
  * guard fails on any such call outside the coordinator (the db package defines
  * the operations, and tests seed fixtures directly).
  */
-it("keeps the registry coordinator the sole writer of servers and catalogs", async () => {
+it("keeps the registry coordinator the sole writer of servers, catalogs, agents and profiles", async () => {
   const writes =
-    /\.(?:catalog\.(?:sync|approve|failure)|servers\.(?:create|update|setEnabled|remove))\s*\(/;
+    /\.(?:catalog\.(?:sync|approve|failure)|servers\.(?:create|update|setEnabled|remove)|agents\.(?:create|revoke|rotate)|profiles\.(?:create|remove|addRule|removeRule|assign))\s*\(/;
   const offenders: string[] = [];
   for (const base of ["apps", "packages"])
     for (const file of await sources(join(root, base))) {
       const name = relative(root, file);
       if (
         name.startsWith("packages/db/") ||
-        name === "apps/gateway/src/registry.ts"
+        name === "apps/gateway/src/registry.ts" ||
+        // Agent and profile routes run only inside the coordinator's queue.
+        name === "apps/gateway/src/agents.ts"
       )
         continue;
       if (writes.test(await readFile(file, "utf8"))) offenders.push(name);

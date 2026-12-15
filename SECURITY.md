@@ -120,3 +120,14 @@ and trigger policy-filtered refetches. Object restarts disconnect streams; no
 notification replay or exactly-once delivery is promised. Live definition checks
 on calls bypass the short v0 catalog cache. History retention and an operational
 production egress adapter remain prerequisites for real-service deployment.
+
+## Profiles and API keys
+
+[Profiles and agent administration](docs/profiles-and-agents.md) use the same
+independent owner-session boundary and workspace coordinator. Full random agent
+keys are returned once, never logged or stored in D1. Agent listings omit hashes.
+Per-request rule snapshots are loaded after authentication; no membership or
+identity cache crosses requests. Rule evaluation remains injected owner core.
+Deny/approve decisions never reach a downstream call. Revocation takes effect on
+the next request and closes notification streams; it does not cancel calls
+already in flight. Composite foreign keys prohibit cross-workspace memberships.

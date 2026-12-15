@@ -18,6 +18,7 @@ import {
   withDownstream,
 } from "@toolyard/proxy";
 import { type Keyring, vault } from "@toolyard/vault";
+import { manageAgents } from "./agents";
 
 export interface RegistryBindings {
   DB: D1Database;
@@ -367,6 +368,11 @@ export class RegistryCoordinator {
       }
       return await this.serialize(async () => {
         const repo = this.repo();
+        const managed = await manageAgents(request, repo, {
+          publish: () => this.publish(),
+          disconnect: (agent) => this.disconnect(agent),
+        });
+        if (managed) return managed;
         const id = segments[1];
         if (request.method === "GET" && segments[0] === "servers")
           return Response.json(await repo.servers.list(), { headers });
@@ -524,6 +530,10 @@ export class RegistryCoordinator {
         { status: 503, headers },
       );
     }
+  }
+  private disconnect(agent: string) {
+    for (const listener of this.listeners)
+      if (listener.agent === agent) this.close(listener);
   }
   private stopWatch(id: string) {
     this.watches.get(id)?.abort();

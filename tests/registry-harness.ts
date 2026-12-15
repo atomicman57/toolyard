@@ -1,0 +1,215 @@
+import { readdir, readFile } from "node:fs/promises";
+import type { D1Database } from "@cloudflare/workers-types";
+import { build } from "esbuild";
+import { Miniflare } from "miniflare";
+import { expect } from "vitest";
+import { hashApiKey } from "../apps/gateway/src/app";
+import {
+  provisionWorkspace,
+  repositories,
+  workspaceScope,
+} from "../packages/db/src/index";
+import { vault } from "../packages/vault/src/index";
+
+export async function registryHarness(strictProfiles = false) {
+  let mf: Miniflare;
+  let db: D1Database;
+  const token = `ty_test_${"a".repeat(43)}`;
+  const headers = {
+    // Cloudflare's edge always sets the client address.
+    "CF-Connecting-IP": "203.0.113.10",
+    Authorization: `Bearer ${token}`,
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+  };
+  async function bundle(entry: string) {
+    const result = await build({
+      entryPoints: [entry],
+      bundle: true,
+      write: false,
+      format: "esm",
+      platform: "browser",
+      conditions: ["workerd", "worker", "browser"],
+      external: ["cloudflare:*", "node:*"],
+      target: "es2023",
+    });
+    return {
+      mainModule: "worker.js",
+      modules: {
+        "worker.js": {
+          type: "esm" as const,
+          contents: result.outputFiles[0]?.text ?? "",
+        },
+      },
+    };
+  }
+  async function request(path: string, init: RequestInit = {}, isolate = "a") {
+    const worker = await mf.getWorker(`isolate-${isolate}`);
+    const merged = new Headers(headers);
+    new Headers(init.headers).forEach((value, name) => {
+      merged.set(name, value);
+    });
+    const response = await worker.fetch(`https://gateway.test${path}`, {
+      method: init.method ?? "GET",
+      headers: Object.fromEntries(merged),
+      ...(typeof init.body === "string" ? { body: init.body } : {}),
+    });
+    return response;
+  }
+  const admin = (path: string, body?: object, method = "POST", isolate = "a") =>
+    request(
+      `/admin${path}`,
+      {
+        method,
+        headers: { "x-test-admin": "approved" },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      },
+      isolate,
+    );
+  const list = async (isolate = "a", key = token) => {
+    const response = await request(
+      "/mcp",
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      },
+      isolate,
+    );
+    const text = await response.text();
+    if (response.status !== 200)
+      throw new Error(`tools/list ${response.status}`);
+    const json = text.startsWith("event:")
+      ? JSON.parse(text.split("data: ")[1]?.split("\n")[0] ?? "{}")
+      : JSON.parse(text);
+    return json.result?.tools ?? [];
+  };
+
+  const [gateway, coordinator, fake] = await Promise.all([
+    bundle("tests/fixtures/gateway-worker.ts"),
+    bundle("tests/fixtures/registry-worker.ts"),
+    bundle("tests/fixtures/upstream-worker.ts"),
+  ]);
+  const DB = {
+    type: "d1" as const,
+    name: "registry-db",
+    id: "00000000-0000-0000-0000-000000000001",
+  };
+  const REGISTRY = {
+    type: "durable-object" as const,
+    worker: "coordinator",
+    exportName: "TestRegistryCoordinator",
+  };
+  const DOWNSTREAM = { type: "worker" as const, worker: "fake" };
+  mf = new Miniflare({
+    workers: [
+      ...["a", "b"].map((id) => ({
+        config: {
+          name: `isolate-${id}`,
+          compatibilityDate: "2026-12-01",
+          compatibilityFlags: ["nodejs_als"],
+          manifest: gateway,
+          env: {
+            DB,
+            REGISTRY,
+            DOWNSTREAM,
+            PROFILES_MODE: {
+              type: "text" as const,
+              value: strictProfiles ? "strict" : "permissive",
+            },
+          },
+        },
+      })),
+      {
+        config: {
+          name: "coordinator",
+          compatibilityDate: "2026-12-01",
+          compatibilityFlags: ["nodejs_als"],
+          manifest: coordinator,
+          exports: {
+            TestRegistryCoordinator: {
+              type: "durable-object",
+              storage: "sqlite",
+            },
+          },
+          env: { DB, DOWNSTREAM, REGISTRY },
+        },
+      },
+      {
+        config: {
+          name: "fake",
+          compatibilityDate: "2026-12-01",
+          compatibilityFlags: ["nodejs_compat"],
+          manifest: fake,
+          exports: {
+            FakeUpstream: { type: "durable-object", storage: "sqlite" },
+          },
+          env: {
+            UPSTREAM: {
+              type: "durable-object",
+              worker: "fake",
+              exportName: "FakeUpstream",
+            },
+          },
+        },
+      },
+    ],
+  });
+  db = await mf.getD1Database("DB", "isolate-a");
+  for (const file of (await readdir("packages/db/migrations"))
+    .filter((file) => file.endsWith(".sql"))
+    .sort())
+    for (const sql of (
+      await readFile(`packages/db/migrations/${file}`, "utf8")
+    ).split("--> statement-breakpoint"))
+      if (sql.trim()) await db.prepare(sql).run();
+  await provisionWorkspace(db, "workspace-a", "Synthetic");
+  await provisionWorkspace(db, "workspace-b", "Synthetic other");
+  const repo = repositories(db, workspaceScope("workspace-a"));
+  await repo.agents.create({
+    id: "allowed-agent",
+    name: "Synthetic",
+    keyHash: await hashApiKey(token),
+    keyPrefix: token.slice(0, 12),
+    createdAt: 1,
+  });
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new Uint8Array(32).fill(7),
+    "AES-GCM",
+    false,
+    ["encrypt", "decrypt"],
+  );
+  const created = await admin("/servers", {
+    id: "fake",
+    slug: "demo",
+    displayName: "Synthetic",
+    transport: "http",
+    url: "https://fake.example/mcp",
+    authKind: "bearer",
+    enabled: true,
+  });
+  expect(created.status, await created.text()).toBe(201);
+  await repo.secrets.put(
+    {
+      serverId: "fake",
+      field: "bearer",
+      ...(await vault({ currentVersion: 1, get: async () => key }).seal(
+        { workspaceId: "workspace-a", serverId: "fake", field: "bearer" },
+        new TextEncoder().encode("fake-downstream-credential"),
+      )),
+    },
+    1,
+  );
+
+  return {
+    mf,
+    db,
+    token,
+    headers,
+    request,
+    admin,
+    list,
+    dispose: () => mf.dispose(),
+  };
+}
