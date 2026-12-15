@@ -1,0 +1,91 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`snapshots the documented claude-code client shape without a credential 1`] = `
+"{
+  "mcpServers": {
+    "toolyard": {
+      "type": "http",
+      "url": "https://gateway.example/mcp",
+      "headers": {
+        "Authorization": "Bearer \${TOOLYARD_AGENT_KEY}"
+      }
+    }
+  }
+}
+"
+`;
+
+exports[`snapshots the documented claude-desktop client shape without a credential 1`] = `
+"{
+  "mcpServers": {
+    "toolyard": {
+      "command": "toolyard",
+      "args": [
+        "stdio",
+        "--url",
+        "https://gateway.example/mcp"
+      ]
+    }
+  }
+}
+"
+`;
+
+exports[`snapshots the documented codex client shape without a credential 1`] = `
+"[mcp_servers.toolyard]
+url = "https://gateway.example/mcp"
+bearer_token_env_var = "TOOLYARD_AGENT_KEY"
+"
+`;
+
+exports[`snapshots the documented cursor client shape without a credential 1`] = `
+"{
+  "mcpServers": {
+    "toolyard": {
+      "url": "https://gateway.example/mcp",
+      "headers": {
+        "Authorization": "Bearer \${env:TOOLYARD_AGENT_KEY}"
+      }
+    }
+  }
+}
+"
+`;
+
+exports[`snapshots the documented gemini client shape without a credential 1`] = `
+"{
+  "mcpServers": {
+    "toolyard": {
+      "httpUrl": "https://gateway.example/mcp",
+      "headers": {
+        "Authorization": "Bearer \${TOOLYARD_AGENT_KEY}"
+      },
+      "trust": false
+    }
+  }
+}
+"
+`;
+
+exports[`snapshots the documented vscode client shape without a credential 1`] = `
+"{
+  "inputs": [
+    {
+      "id": "toolyard-key",
+      "type": "promptString",
+      "description": "Toolyard agent key",
+      "password": true
+    }
+  ],
+  "servers": {
+    "toolyard": {
+      "type": "http",
+      "url": "https://gateway.example/mcp",
+      "headers": {
+        "Authorization": "Bearer \${input:toolyard-key}"
+      }
+    }
+  }
+}
+"
+`;
