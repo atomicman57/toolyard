@@ -331,7 +331,10 @@ export class RegistryCoordinator {
       }
       return await this.serialize(async () => {
         const repo = this.repo();
-        const managed = await manageAgents(request, repo, () => this.publish());
+        const managed = await manageAgents(request, repo, {
+          publish: () => this.publish(),
+          disconnect: (agent) => this.disconnect(agent),
+        });
         if (managed) return managed;
         const id = segments[1];
         if (request.method === "GET" && segments[0] === "servers")
@@ -485,6 +488,10 @@ export class RegistryCoordinator {
         { status: 503, headers },
       );
     }
+  }
+  private disconnect(agent: string) {
+    for (const listener of this.listeners)
+      if (listener.agent === agent) this.close(listener);
   }
   private stopWatch(id: string) {
     this.watches.get(id)?.abort();

@@ -11,6 +11,7 @@ import type { D1Database } from "@cloudflare/workers-types";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import {
+  agentKeyEvents,
   agents,
   secrets,
   serverHealth,
@@ -102,6 +103,42 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
       throw new RepositoryError("write_failed");
     }
   }
+  /** Key lifecycle change on an active agent plus its audit event, in one batch.
+   * The registry coordinator is the sole, serialized writer, so the active check
+   * read here still holds when the batch runs.
+   */
+  function changeKey(
+    id: string,
+    now: number,
+    event: "rotated" | "revoked",
+    set: { keyHash: string; keyPrefix: string } | { revokedAt: number },
+  ): Promise<boolean> {
+    return write(async () => {
+      const active = and(
+        eq(agents.workspaceId, workspaceId),
+        eq(agents.id, id),
+        isNull(agents.revokedAt),
+      );
+      const current = await db
+        .select({ keyPrefix: agents.keyPrefix })
+        .from(agents)
+        .where(active)
+        .get();
+      if (!current) return false;
+      const [changed] = await db.batch([
+        db.update(agents).set(set).where(active).returning({ id: agents.id }),
+        db.insert(agentKeyEvents).values({
+          workspaceId,
+          id: crypto.randomUUID(),
+          agentId: id,
+          event,
+          keyPrefix: "keyPrefix" in set ? set.keyPrefix : current.keyPrefix,
+          at: now,
+        }),
+      ]);
+      return changed.length === 1;
+    });
+  }
   return {
     profiles: profileRepositories(binding, workspaceId),
     catalog: registryRepositories(binding, workspaceId),
@@ -120,18 +157,52 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
             .where(eq(agents.workspaceId, workspaceId))
             .orderBy(asc(agents.id)),
         ),
-      revoke: (id: string, now: number) =>
-        write(
-          async () =>
-            (
-              await db
-                .update(agents)
-                .set({ revokedAt: now })
-                .where(
-                  and(eq(agents.workspaceId, workspaceId), eq(agents.id, id)),
-                )
-                .returning({ id: agents.id })
-            ).length === 1,
+      /** Agents counted against the workspace budget: issued and not revoked. */
+      countActive: (): Promise<number> =>
+        read(async () => {
+          const [row] = await db
+            .select({ count: sql<number>`count(*)` })
+            .from(agents)
+            .where(
+              and(
+                eq(agents.workspaceId, workspaceId),
+                isNull(agents.revokedAt),
+              ),
+            );
+          return row?.count ?? 0;
+        }),
+      /** Revokes an active agent once. False when it is missing or already
+       * revoked, so a repeated revoke is visible to the caller rather than
+       * silently moving the revocation time. The agent row and its audit event
+       * commit together.
+       */
+      revoke: (id: string, now: number): Promise<boolean> =>
+        changeKey(id, now, "revoked", { revokedAt: now }),
+      /** Replaces an active agent's key hash and prefix, so the previous key stops
+       * authenticating on the next request. False for missing or revoked agents.
+       */
+      rotate: (
+        id: string,
+        key: { keyHash: string; keyPrefix: string },
+        now: number,
+      ): Promise<boolean> => changeKey(id, now, "rotated", key),
+      /** Key lifecycle events for one agent, oldest first. */
+      events: (id: string) =>
+        read(() =>
+          db
+            .select({
+              event: agentKeyEvents.event,
+              keyPrefix: agentKeyEvents.keyPrefix,
+              at: agentKeyEvents.at,
+            })
+            .from(agentKeyEvents)
+            .where(
+              and(
+                eq(agentKeyEvents.workspaceId, workspaceId),
+                eq(agentKeyEvents.agentId, id),
+              ),
+            )
+            .orderBy(asc(agentKeyEvents.at), asc(agentKeyEvents.id)),
         ),
       get: (id: string) =>
         read(() =>
@@ -165,7 +236,17 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
         input: Omit<typeof agents.$inferInsert, "workspaceId">,
       ): Promise<void> =>
         write(async () => {
-          await db.insert(agents).values({ ...input, workspaceId });
+          await db.batch([
+            db.insert(agents).values({ ...input, workspaceId }),
+            db.insert(agentKeyEvents).values({
+              workspaceId,
+              id: crypto.randomUUID(),
+              agentId: input.id,
+              event: "issued",
+              keyPrefix: input.keyPrefix,
+              at: input.createdAt,
+            }),
+          ]);
         }),
       authenticate: (
         keyHash: string,

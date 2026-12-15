@@ -7,6 +7,13 @@ export interface StoredRule {
   readonly effect: "allow" | "deny" | "approve";
   readonly priority: number;
 }
+/** Snapshot order handed to policy: higher priority first; at equal priority the
+ * more restrictive effect first (deny, then approve, then allow), so a first-match
+ * evaluator resolves ties toward denial. Profile and rule IDs only make the order
+ * total.
+ */
+const ruleOrder = (table = "") =>
+  `${table}priority DESC, CASE ${table}effect WHEN 'deny' THEN 0 WHEN 'approve' THEN 1 ELSE 2 END, ${table}profile_id, ${table}id`;
 /** Private implementation: only the issued-scope repository factory exposes it. */
 export function profileRepositories(db: D1Database, workspace: string) {
   const statement = (sql: string, ...values: (string | number)[]) =>
@@ -30,6 +37,30 @@ export function profileRepositories(db: D1Database, workspace: string) {
         ).all<{ id: string; name: string }>()
       ).results;
     },
+    async exists(id: string): Promise<boolean> {
+      return !!(await statement(
+        "SELECT 1 AS found FROM profiles WHERE workspace_id=? AND id=?",
+        workspace,
+        id,
+      ).first());
+    },
+    async named(name: string): Promise<boolean> {
+      return !!(await statement(
+        "SELECT 1 AS found FROM profiles WHERE workspace_id=? AND name=?",
+        workspace,
+        name,
+      ).first());
+    },
+    async count(): Promise<number> {
+      return (
+        (
+          await statement(
+            "SELECT count(*) AS count FROM profiles WHERE workspace_id=?",
+            workspace,
+          ).first<{ count: number }>()
+        )?.count ?? 0
+      );
+    },
     async create(id: string, name: string): Promise<void> {
       await statement(
         "INSERT INTO profiles (workspace_id,id,name) VALUES (?,?,?)",
@@ -52,7 +83,7 @@ export function profileRepositories(db: D1Database, workspace: string) {
     async rules(profileId: string): Promise<StoredRule[]> {
       return (
         await statement(
-          "SELECT id,profile_id AS profileId,server_glob AS serverGlob,tool_glob AS toolGlob,effect,priority FROM profile_rules WHERE workspace_id=? AND profile_id=? ORDER BY priority DESC,id",
+          `SELECT id,profile_id AS profileId,server_glob AS serverGlob,tool_glob AS toolGlob,effect,priority FROM profile_rules WHERE workspace_id=? AND profile_id=? ORDER BY ${ruleOrder()}`,
           workspace,
           profileId,
         ).all<StoredRule>()
@@ -130,7 +161,7 @@ export function profileRepositories(db: D1Database, workspace: string) {
           `SELECT r.id,r.profile_id AS profileId,r.server_glob AS serverGlob,r.tool_glob AS toolGlob,r.effect,r.priority
         FROM profile_rules r JOIN agent_profiles m ON r.workspace_id=m.workspace_id AND r.profile_id=m.profile_id
         JOIN agents a ON a.workspace_id=m.workspace_id AND a.id=m.agent_id
-        WHERE r.workspace_id=? AND a.id=? AND a.revoked_at IS NULL ORDER BY r.priority DESC,r.profile_id,r.id`,
+        WHERE r.workspace_id=? AND a.id=? AND a.revoked_at IS NULL ORDER BY ${ruleOrder("r.")}`,
           workspace,
           agentId,
         ).all<StoredRule>()

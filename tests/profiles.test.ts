@@ -259,3 +259,213 @@ describe("profiles and agent credentials", () => {
     expect((await rpc(agent.key, "tools/list")).status).toBe(200);
   });
 });
+
+describe("profile and key lifecycle review follow-ups", () => {
+  const repo = () => repositories(sandbox.db, workspaceScope("workspace-a"));
+  const issue = async (name: string) =>
+    (await (await admin("/agents", { name })).json()) as {
+      id: string;
+      key: string;
+    };
+  it("orders equal-priority rules deny, then approve, then allow", async () => {
+    const created = (await (
+      await admin("/profiles", { name: "Tie ordering" })
+    ).json()) as { id: string };
+    for (const [effect, priority] of [
+      ["allow", 10],
+      ["approve", 10],
+      ["deny", 10],
+      ["allow", 20],
+    ] as const)
+      expect(
+        (
+          await admin(`/profiles/${created.id}/rules`, {
+            serverGlob: "demo",
+            toolGlob: "echo",
+            effect,
+            priority,
+          })
+        ).status,
+      ).toBe(201);
+    type Ordered = Array<{ effect: string; priority: number }>;
+    const order = (rules: Ordered) =>
+      rules.map(({ effect, priority }) => `${priority}:${effect}`);
+    const expected = ["20:allow", "10:deny", "10:approve", "10:allow"];
+    expect(
+      order(
+        (await (
+          await admin(`/profiles/${created.id}/rules`, undefined, "GET")
+        ).json()) as Ordered,
+      ),
+    ).toEqual(expected);
+    const member = await issue("Tie ordering member");
+    expect(
+      (
+        await admin(
+          `/agents/${member.id}/profiles`,
+          { profileIds: [created.id] },
+          "PUT",
+        )
+      ).status,
+    ).toBe(200);
+    // The snapshot handed to policy has the same order.
+    expect(order(await repo().profiles.forAgent(member.id))).toEqual(expected);
+    expect(
+      (await admin(`/profiles/${created.id}`, undefined, "DELETE")).status,
+    ).toBe(204);
+  });
+  it("rotates a key, audits issue, rotation and revocation, and refuses repeats", async () => {
+    const subject = await issue("Rotation subject");
+    const stream = await sandbox.request("/mcp", {
+      headers: { Authorization: `Bearer ${subject.key}` },
+    });
+    const reader = stream.body?.getReader();
+    if (!reader) throw new Error("missing stream");
+    await reader.read();
+    const rotated = await admin(`/agents/${subject.id}/rotate`);
+    expect(rotated.status).toBe(200);
+    const next = (await rotated.json()) as { id: string; key: string };
+    expect(next.id).toBe(subject.id);
+    expect(next.key).toMatch(/^ty_live_[A-Za-z0-9_-]{43}$/);
+    expect(next.key).not.toBe(subject.key);
+    // Streams opened with the old key end at once.
+    expect((await reader.read()).done).toBe(true);
+    expect((await rpc(subject.key, "tools/list")).status).toBe(401);
+    expect((await rpc(next.key, "tools/list")).status).toBe(200);
+    expect((await admin(`/agents/${subject.id}/revoke`)).status).toBe(200);
+    expect((await admin(`/agents/${subject.id}/revoke`)).status).toBe(409);
+    expect((await admin(`/agents/${subject.id}/rotate`)).status).toBe(409);
+    expect((await admin("/agents/unknown/revoke")).status).toBe(404);
+    expect((await admin("/agents/unknown/rotate")).status).toBe(404);
+    const events = (await (
+      await admin(`/agents/${subject.id}/events`, undefined, "GET")
+    ).json()) as Array<{ event: string; keyPrefix: string }>;
+    expect(events.map(({ event, keyPrefix }) => [event, keyPrefix])).toEqual([
+      ["issued", subject.key.slice(0, 12)],
+      ["rotated", next.key.slice(0, 12)],
+      ["revoked", next.key.slice(0, 12)],
+    ]);
+    const body = JSON.stringify(events);
+    expect(body).not.toContain(subject.key);
+    expect(body).not.toContain(next.key);
+    expect(
+      (await admin("/agents/unknown/events", undefined, "GET")).status,
+    ).toBe(404);
+  });
+  it("answers malformed bodies with 400", async () => {
+    const target = (await (
+      await admin("/profiles", { name: "Malformed target" })
+    ).json()) as { id: string };
+    for (const [path, method] of [
+      ["/agents", "POST"],
+      ["/profiles", "POST"],
+      [`/profiles/${target.id}/rules`, "POST"],
+      [`/agents/${agent.id}/profiles`, "PUT"],
+    ] as const)
+      for (const body of ["{", "[]", "null", '"text"'])
+        expect(
+          (
+            await sandbox.request(`/admin${path}`, {
+              method,
+              headers: { "x-test-admin": "approved" },
+              body,
+            })
+          ).status,
+          `${method} ${path} ${body}`,
+        ).toBe(400);
+    for (const glob of ["**", "a**b", "***", "", "a/b", "x".repeat(129)])
+      expect(
+        (
+          await admin(`/profiles/${target.id}/rules`, {
+            serverGlob: glob,
+            toolGlob: "echo",
+            effect: "allow",
+            priority: 1,
+          })
+        ).status,
+        glob,
+      ).toBe(400);
+    expect(
+      (
+        await admin(
+          `/agents/${agent.id}/profiles`,
+          {
+            profileIds: ["missing-profile"],
+          },
+          "PUT",
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (await admin("/profiles", { name: "Malformed target" })).status,
+    ).toBe(409);
+    await admin(`/profiles/${target.id}`, undefined, "DELETE");
+  });
+  it("enforces 64 memberships, 64 profiles and 256 rules", async () => {
+    expect(
+      (
+        await admin(
+          `/agents/${agent.id}/profiles`,
+          { profileIds: Array.from({ length: 65 }, (_, i) => `p${i}`) },
+          "PUT",
+        )
+      ).status,
+    ).toBe(400);
+    const existing = await repo().profiles.count();
+    const created: string[] = [];
+    for (let i = existing; i < 64; i++)
+      created.push(
+        (
+          (await (await admin("/profiles", { name: `Limit ${i}` })).json()) as {
+            id: string;
+          }
+        ).id,
+      );
+    const over = await admin("/profiles", { name: "Limit over" });
+    expect(over.status).toBe(409);
+    expect(await over.json()).toEqual({ error: "profile_limit" });
+    const holder = created[0] ?? profile;
+    for (let i = await repo().profiles.ruleCount(); i < 256; i++)
+      await repo().profiles.addRule({
+        id: `limit-rule-${i}`,
+        profileId: holder,
+        serverGlob: "demo",
+        toolGlob: `t${i}`,
+        effect: "deny",
+        priority: 0,
+      });
+    const rule = await admin(`/profiles/${holder}/rules`, {
+      serverGlob: "demo",
+      toolGlob: "echo",
+      effect: "allow",
+      priority: 1,
+    });
+    expect(rule.status).toBe(409);
+    expect(await rule.json()).toEqual({ error: "rule_limit" });
+    for (const id of created)
+      await admin(`/profiles/${id}`, undefined, "DELETE");
+  });
+  it("caps active agents at 1,000 and frees a slot on revocation", async () => {
+    const active = await repo().agents.countActive();
+    const statements = Array.from({ length: 1000 - active }, (_, i) =>
+      sandbox.db
+        .prepare(
+          "INSERT INTO agents (workspace_id,id,name,key_hash,key_prefix,created_at) VALUES ('workspace-a',?,?,?,'ty_live_limi',1)",
+        )
+        .bind(
+          `limit-agent-${i}`,
+          "Synthetic",
+          i.toString(16).padStart(64, "0"),
+        ),
+    );
+    for (let i = 0; i < statements.length; i += 100)
+      await sandbox.db.batch(statements.slice(i, i + 100));
+    expect(await repo().agents.countActive()).toBe(1000);
+    const over = await admin("/agents", { name: "Over the limit" });
+    expect(over.status).toBe(409);
+    expect(await over.json()).toEqual({ error: "agent_limit" });
+    // Revoked agents don't count against the budget.
+    expect((await admin("/agents/limit-agent-0/revoke")).status).toBe(200);
+    expect((await admin("/agents", { name: "Fits again" })).status).toBe(201);
+  });
+});

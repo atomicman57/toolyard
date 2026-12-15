@@ -3,6 +3,7 @@ import {
   check,
   customType,
   foreignKey,
+  index,
   integer,
   primaryKey,
   sqliteTable,
@@ -189,7 +190,10 @@ export const profiles = sqliteTable(
     id: text("id").notNull(),
     name: text("name").notNull(),
   },
-  (t) => [primaryKey({ columns: [t.workspaceId, t.id] })],
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.id] }),
+    unique().on(t.workspaceId, t.name),
+  ],
 );
 export const profileRules = sqliteTable(
   "profile_rules",
@@ -224,6 +228,8 @@ export const agentProfiles = sqliteTable(
   },
   (t) => [
     primaryKey({ columns: [t.workspaceId, t.agentId, t.profileId] }),
+    // Profile deletion cascades and membership lookups go by profile.
+    index("agent_profiles_profile").on(t.workspaceId, t.profileId),
     foreignKey({
       columns: [t.workspaceId, t.agentId],
       foreignColumns: [agents.workspaceId, agents.id],
@@ -232,5 +238,28 @@ export const agentProfiles = sqliteTable(
       columns: [t.workspaceId, t.profileId],
       foreignColumns: [profiles.workspaceId, profiles.id],
     }).onDelete("cascade"),
+  ],
+);
+/** Append-only key lifecycle trail: issued, rotated, revoked. Stores the display
+ * prefix of the key involved, never the key or its hash.
+ */
+export const agentKeyEvents = sqliteTable(
+  "agent_key_events",
+  {
+    workspaceId: text("workspace_id").notNull(),
+    id: text("id").notNull(),
+    agentId: text("agent_id").notNull(),
+    event: text("event", { enum: ["issued", "rotated", "revoked"] }).notNull(),
+    keyPrefix: text("key_prefix").notNull(),
+    at: integer("at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.id] }),
+    foreignKey({
+      columns: [t.workspaceId, t.agentId],
+      foreignColumns: [agents.workspaceId, agents.id],
+    }).onDelete("cascade"),
+    check("key_event", sql`${t.event} in ('issued','rotated','revoked')`),
+    index("agent_key_events_agent").on(t.workspaceId, t.agentId, t.at),
   ],
 );

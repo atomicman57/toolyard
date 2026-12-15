@@ -1,9 +1,87 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "4bf319a2-d40f-4f4a-a52d-d2e9aa477758",
+  "id": "65c58b3f-e418-42db-ab51-1c291f802f40",
   "prevId": "e0a3afd9-de64-4775-9b99-3cab6046db60",
   "tables": {
+    "agent_key_events": {
+      "name": "agent_key_events",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "agent_id": {
+          "name": "agent_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "event": {
+          "name": "event",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "key_prefix": {
+          "name": "key_prefix",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "at": {
+          "name": "at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "agent_key_events_agent": {
+          "name": "agent_key_events_agent",
+          "columns": ["workspace_id", "agent_id", "at"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "agent_key_events_workspace_id_agent_id_agents_workspace_id_id_fk": {
+          "name": "agent_key_events_workspace_id_agent_id_agents_workspace_id_id_fk",
+          "tableFrom": "agent_key_events",
+          "tableTo": "agents",
+          "columnsFrom": ["workspace_id", "agent_id"],
+          "columnsTo": ["workspace_id", "id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "agent_key_events_workspace_id_id_pk": {
+          "columns": ["workspace_id", "id"],
+          "name": "agent_key_events_workspace_id_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "key_event": {
+          "name": "key_event",
+          "value": "\"agent_key_events\".\"event\" in ('issued','rotated','revoked')"
+        }
+      }
+    },
     "agent_profiles": {
       "name": "agent_profiles",
       "columns": {
@@ -29,7 +107,13 @@
           "autoincrement": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "agent_profiles_profile": {
+          "name": "agent_profiles_profile",
+          "columns": ["workspace_id", "profile_id"],
+          "isUnique": false
+        }
+      },
       "foreignKeys": {
         "agent_profiles_workspace_id_agent_id_agents_workspace_id_id_fk": {
           "name": "agent_profiles_workspace_id_agent_id_agents_workspace_id_id_fk",
@@ -256,7 +340,13 @@
           "autoincrement": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "profiles_workspace_id_name_unique": {
+          "name": "profiles_workspace_id_name_unique",
+          "columns": ["workspace_id", "name"],
+          "isUnique": true
+        }
+      },
       "foreignKeys": {
         "profiles_workspace_id_workspaces_id_fk": {
           "name": "profiles_workspace_id_workspaces_id_fk",
