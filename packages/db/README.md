@@ -19,9 +19,11 @@ See [ADR-0002](../../docs/adr/0002-cloudflare-hosting-and-d1.md). Future feature
 their own tables and scoped operations in incremental migrations.
 
 Workspace names must contain non-whitespace text and be at most 128 characters.
-HTTP URLs require HTTPS, no embedded credentials, and a public host. Literal
-private, loopback, link-local and reserved addresses and local hostnames are
-rejected. This lexical check does not resolve DNS: the future outbound transport
+HTTP URLs require HTTPS on port 443, no embedded credentials or fragment, and a
+public host. Literal private, loopback, link-local and reserved addresses and
+local hostnames are rejected. `validServerUrl` matches the proxy's `outboundUrl`
+exactly (`tests/url-parity.test.ts`), so every stored URL is one the transport
+will dial. This lexical check does not resolve DNS: the future outbound transport
 must enforce resolved-address checks on every connection/redirect to prevent DNS
 rebinding. The import guard cannot detect aliased/computed imports or raw D1 bindings.
 
@@ -39,3 +41,11 @@ alone do not provide those full interfaces; Workers exports differ from the
 standard WebCrypto types. Package builds already use the same DOM definitions.
 Removing DOM was verified to fail root typechecking; no UI/browser dependency is
 introduced by retaining these compile-time types.
+
+`servers.update` writes only the supplied fields, as a compare-and-swap on the URL
+it read. It validates the URL being written, and validates the stored URL only
+when the update enables the server. `setEnabled(id, false)` never validates, so
+unsafe legacy rows can always be disabled. Any URL change deletes the server's
+catalog and health in the same batch; a change of origin also deletes its
+secrets. `secrets.rewrap` accepts the same key version (re-wrapping under the same
+KEK with a fresh IV) and rejects only downgrades.

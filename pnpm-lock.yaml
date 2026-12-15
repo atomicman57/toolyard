@@ -264,6 +264,9 @@ importers:
       hono:
         specifier: 5.0.3
         version: 5.0.3
+      ipaddr.js:
+        specifier: 2.3.0
+        version: 2.3.0
     devDependencies:
       '@toolyard/config':
         specifier: workspace:*
@@ -323,6 +326,9 @@ importers:
       '@modelcontextprotocol/server':
         specifier: 2.4.0
         version: 2.4.0
+      '@toolyard/proxy':
+        specifier: workspace:*
+        version: link:../proxy
     devDependencies:
       '@toolyard/config':
         specifier: workspace:*

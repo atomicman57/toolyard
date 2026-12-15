@@ -1,6 +1,6 @@
 import { guardedFetch, outboundUrl, type PinnedEgress } from "./egress";
 
-export type { PinnedEgress } from "./egress";
+export type { EgressConnect, EgressSocket, PinnedEgress } from "./egress";
 export { guardedFetch, outboundUrl } from "./egress";
 export const MAX_TOOLS = 256;
 export const MAX_ARGUMENT_BYTES = 64 * 1024;
@@ -22,8 +22,12 @@ export class DownstreamError extends Error {
 }
 export interface Downstream {
   list(): Promise<Tool[]>;
-  watch(onChange: () => Promise<void>): Promise<void>;
   call(name: string, args: Record<string, unknown>): Promise<CallToolResult>;
+}
+/** Adds upstream change subscriptions; only the registry coordinator watches. */
+export interface WatchableDownstream extends Downstream {
+  /** Resolves when the operation's signal aborts. */
+  watch(onChange: () => Promise<void>): Promise<void>;
 }
 export interface DownstreamOptions {
   readonly url: string;
@@ -34,7 +38,7 @@ export interface DownstreamOptions {
 /** One authenticated connection per operation. Never receives an agent's credential. */
 export async function withDownstream<T>(
   options: DownstreamOptions,
-  operation: (server: Downstream) => Promise<T>,
+  operation: (server: WatchableDownstream) => Promise<T>,
 ): Promise<T> {
   let url: URL;
   try {

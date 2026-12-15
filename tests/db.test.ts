@@ -7,6 +7,7 @@ import {
   type NewSecret,
   provisionWorkspace,
   repositories,
+  TOOL_VERSION_HISTORY,
   type WorkspaceScope,
   workspaceScope,
 } from "../packages/db/src/index";
@@ -292,7 +293,7 @@ describe("D1 scoped repositories", () => {
   });
 });
 
-it("validates every server mutation, including enabling legacy unsafe rows", async () => {
+it("validates written and enabled URLs, but lets legacy unsafe rows be renamed or disabled", async () => {
   await a.servers.create(server("updates"));
   await expect(
     a.servers.update("updates", { url: "https://x.lan" }),
@@ -309,8 +310,17 @@ it("validates every server mutation, including enabling legacy unsafe rows", asy
     "write_failed",
   );
   await expect(
-    a.servers.update("updates", { displayName: "Renamed" }),
+    a.servers.update("updates", { displayName: "Renamed", enabled: true }),
   ).rejects.toThrow("write_failed");
+  // Taking an unsafe legacy row offline must never be blocked by its own URL.
+  expect(await a.servers.setEnabled("updates", false)).toBe(true);
+  expect(
+    await a.servers.update("updates", {
+      displayName: "Renamed",
+      enabled: false,
+    }),
+  ).toBe(true);
+  expect((await a.servers.get("updates"))?.displayName).toBe("Renamed");
   expect(
     await a.servers.update("updates", { url: "https://safe.example/mcp" }),
   ).toBe(true);
@@ -353,4 +363,264 @@ it("SQL rejects text envelopes even with the correct byte lengths", async () => 
     a.secrets.rewrap("blob-types", "bearer", rotated, previous),
   ).rejects.toThrow("write_failed");
   expect((await a.secrets.get("blob-types", "bearer"))?.keyVersion).toBe(2);
+});
+
+describe("endpoint changes", () => {
+  const catalogRow = (name: string) => ({
+    name,
+    fingerprint: "a".repeat(64),
+    definition: JSON.stringify({ name, inputSchema: { type: "object" } }),
+  });
+  async function seeded(id: string) {
+    await a.servers.create(server(id));
+    await a.secrets.put(secret(id), 1);
+    await a.catalog.sync(id, [catalogRow("echo")], 1);
+    await a.catalog.failure(id, 2);
+  }
+  it("keeps the credential on a same-origin move but clears catalog and health", async () => {
+    await seeded("same-origin");
+    expect(
+      await a.servers.update("same-origin", {
+        url: "https://fake.example:443/other",
+      }),
+    ).toBe(true);
+    expect(await a.secrets.get("same-origin", "bearer")).toBeDefined();
+    expect(await a.catalog.list("same-origin")).toEqual([]);
+    expect(await a.catalog.health("same-origin")).toBeNull();
+  });
+  it("deletes the credential with the catalog when the origin changes", async () => {
+    await seeded("cross-origin");
+    expect(
+      await a.servers.update("cross-origin", {
+        url: "https://elsewhere.example/mcp",
+      }),
+    ).toBe(true);
+    expect(await a.secrets.get("cross-origin", "bearer")).toBeUndefined();
+    expect(await a.catalog.list("cross-origin")).toEqual([]);
+    expect(await a.catalog.health("cross-origin")).toBeNull();
+    // Renames and toggles leave everything in place.
+    await a.secrets.put(secret("cross-origin"), 2);
+    await a.catalog.sync("cross-origin", [catalogRow("echo")], 3);
+    expect(
+      await a.servers.update("cross-origin", { displayName: "Renamed" }),
+    ).toBe(true);
+    expect(await a.secrets.get("cross-origin", "bearer")).toBeDefined();
+    expect(await a.catalog.list("cross-origin")).toHaveLength(1);
+  });
+  it("treats a switch to connector transport as leaving the origin", async () => {
+    await seeded("to-connector");
+    expect(
+      await a.servers.update("to-connector", {
+        transport: "connector",
+        url: null,
+        connectorId: "synthetic-connector",
+      }),
+    ).toBe(true);
+    expect(await a.servers.get("to-connector")).toMatchObject({
+      transport: "connector",
+      url: null,
+      connectorId: "synthetic-connector",
+    });
+    expect(await a.secrets.get("to-connector", "bearer")).toBeUndefined();
+    // The CHECK constraint still rejects a half-converted row.
+    await expect(
+      a.servers.update("to-connector", { transport: "http" }),
+    ).rejects.toThrow("write_failed");
+  });
+  it("only writes supplied fields and reports a missing row", async () => {
+    await a.servers.create(server("partial"));
+    expect(await a.servers.update("partial", {})).toBe(true);
+    expect(await a.servers.update("partial", { enabled: true })).toBe(true);
+    expect(await a.servers.get("partial")).toMatchObject({
+      enabled: true,
+      displayName: "Fake server",
+      url: "https://fake.example/mcp",
+    });
+    expect(await a.servers.update("absent", { enabled: true })).toBe(false);
+    expect(await a.servers.setEnabled("absent", true)).toBe(false);
+  });
+});
+it("allows a same-version rewrap and rejects only downgrades", async () => {
+  await a.servers.create(server("same-version"));
+  await a.secrets.put(secret("same-version"), 1);
+  const current = await a.secrets.get("same-version", "bearer");
+  if (!current) throw new Error("missing fixture");
+  expect(
+    await a.secrets.rewrap("same-version", "bearer", current, {
+      ...current,
+      wrapIv: new Uint8Array(12).fill(9),
+    }),
+  ).toBe(true);
+  expect((await a.secrets.get("same-version", "bearer"))?.wrapIv).toEqual(
+    new Uint8Array(12).fill(9),
+  );
+});
+it("keeps a bounded definition history per tool", async () => {
+  await a.servers.create(server("history"));
+  for (let version = 0; version < TOOL_VERSION_HISTORY + 4; version++)
+    await a.catalog.sync(
+      "history",
+      [
+        {
+          name: "echo",
+          fingerprint: version.toString(16).padStart(64, "0"),
+          definition: JSON.stringify({
+            name: "echo",
+            description: `${version}`,
+          }),
+        },
+      ],
+      version,
+    );
+  const versions = await a.catalog.versions("history", "echo");
+  expect(versions).toHaveLength(TOOL_VERSION_HISTORY);
+  expect(versions[0]?.observedAt).toBe(TOOL_VERSION_HISTORY + 3);
+});
+it("enforces catalog quotas per server and per workspace", async () => {
+  const tool = (name: string, bytes = 0) => ({
+    name,
+    fingerprint: "b".repeat(64),
+    definition: JSON.stringify({ name, description: "x".repeat(bytes) }),
+  });
+  await a.servers.create(server("quota-a"));
+  await a.servers.create(server("quota-b"));
+  await expect(
+    a.catalog.sync(
+      "quota-a",
+      Array.from({ length: 257 }, (_, i) => tool(`t${i}`)),
+      1,
+    ),
+  ).rejects.toThrow("invalid_catalog");
+  await expect(
+    a.catalog.sync("quota-a", [tool("dup"), tool("dup")], 1),
+  ).rejects.toThrow("invalid_catalog");
+  await a.catalog.sync(
+    "quota-a",
+    Array.from({ length: 200 }, (_, i) => tool(`t${i}`)),
+    1,
+  );
+  // 200 + 57 > 256 across the workspace, even though each server is under it.
+  await expect(
+    a.catalog.sync(
+      "quota-b",
+      Array.from({ length: 57 }, (_, i) => tool(`u${i}`)),
+      1,
+    ),
+  ).rejects.toThrow("invalid_catalog");
+  await expect(
+    a.catalog.sync("quota-b", [tool("big", 1024 * 1024)], 1),
+  ).rejects.toThrow("invalid_catalog");
+  await a.servers.remove("quota-a");
+  await a.servers.remove("quota-b");
+});
+it("reports active agents in one read, excluding revoked and foreign ones", async () => {
+  for (const [repo, id] of [
+    [a, "active-1"],
+    [a, "revoked-1"],
+    [b, "foreign-1"],
+  ] as const)
+    await repo.agents.create({
+      id,
+      name: "Synthetic",
+      keyHash: Array.from(
+        new Uint8Array(
+          await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id)),
+        ),
+        (byte) => byte.toString(16).padStart(2, "0"),
+      ).join(""),
+      keyPrefix: "ty_test_abcd",
+      createdAt: 1,
+    });
+  await db
+    .prepare("UPDATE agents SET revoked_at = 1 WHERE id = 'revoked-1'")
+    .run();
+  expect(
+    await a.agents.active(["active-1", "revoked-1", "foreign-1", "active-1"]),
+  ).toEqual(new Set(["active-1"]));
+  expect(await a.agents.active([])).toEqual(new Set());
+});
+
+describe("migration 0003 on a populated database", () => {
+  /** Applies migrations whose file name sorts in (after, through]. */
+  async function migrate(database: D1Database, after: string, through: string) {
+    const directory = new URL("../packages/db/migrations/", import.meta.url);
+    for (const filename of (await readdir(directory))
+      .filter((name) => name.endsWith(".sql"))
+      .sort()) {
+      if (filename <= after) continue;
+      if (filename > through) break;
+      for (const statement of (
+        await readFile(new URL(filename, directory), "utf8")
+      ).split("--> statement-breakpoint"))
+        if (statement.trim()) await database.prepare(statement).run();
+    }
+  }
+  async function populated(envelope: "blob" | "text") {
+    const local = new Miniflare({
+      workers: [
+        {
+          config: {
+            name: `migration-${envelope}`,
+            compatibilityDate: "2026-12-01",
+            manifest: {
+              mainModule: "worker.js",
+              modules: {
+                "worker.js": {
+                  type: "esm",
+                  contents:
+                    "export default { fetch() { return new Response(''); } }",
+                },
+              },
+            },
+            env: { DB: { type: "d1", name: `migration-${envelope}` } },
+          },
+        },
+      ],
+    });
+    const database = await local.getD1Database("DB");
+    await migrate(database, "", "0002_~");
+    await database
+      .prepare("INSERT INTO workspaces (id, name) VALUES ('w', 'Synthetic')")
+      .run();
+    await database
+      .prepare(
+        "INSERT INTO servers (workspace_id,id,slug,display_name,transport,url,auth_kind,enabled,created_at) VALUES ('w','s','s','Synthetic','http','https://example.com/mcp','bearer',1,1)",
+      )
+      .run();
+    await database
+      .prepare(
+        envelope === "blob"
+          ? "INSERT INTO secrets (workspace_id,server_id,field,ciphertext,iv,wrapped_dek,wrap_iv,key_version,updated_at) VALUES ('w','s','bearer',zeroblob(16),zeroblob(12),zeroblob(48),zeroblob(12),1,1)"
+          : "INSERT INTO secrets (workspace_id,server_id,field,ciphertext,iv,wrapped_dek,wrap_iv,key_version,updated_at) VALUES ('w','s','bearer',zeroblob(16),'xxxxxxxxxxxx',zeroblob(48),zeroblob(12),1,1)",
+      )
+      .run();
+    return { local, database };
+  }
+  it("preserves servers and envelopes through 0003 and later", async () => {
+    const { local, database } = await populated("blob");
+    try {
+      await migrate(database, "0002_~", "9999");
+      const repo = repositories(database, workspaceScope("w"));
+      expect(await repo.servers.get("s")).toMatchObject({
+        url: "https://example.com/mcp",
+        enabled: true,
+      });
+      expect((await repo.secrets.get("s", "bearer"))?.wrappedDek).toEqual(
+        new Uint8Array(48),
+      );
+    } finally {
+      await local.dispose();
+    }
+  });
+  it("fails rather than silently dropping an existing text envelope", async () => {
+    const { local, database } = await populated("text");
+    try {
+      // The recreated secrets table's CHECK rejects the copied text IV.
+      await expect(migrate(database, "0002_~", "0003_~")).rejects.toThrow(
+        /CHECK constraint failed/,
+      );
+    } finally {
+      await local.dispose();
+    }
+  });
 });

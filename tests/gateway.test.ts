@@ -41,9 +41,13 @@ async function bundle(entry: string): Promise<string> {
 }
 const localFetch: typeof fetch = async (input, init) => {
   const request = new Request(input, init);
+  const headers = new Headers(request.headers);
+  // Cloudflare's edge always sets the client address; tests can override it.
+  if (!headers.has("CF-Connecting-IP"))
+    headers.set("CF-Connecting-IP", "203.0.113.10");
   const response = await mf.dispatchFetch(request.url, {
     method: request.method,
-    headers: Object.fromEntries(request.headers),
+    headers: Object.fromEntries(headers),
     ...(request.body
       ? { body: new Uint8Array(await request.arrayBuffer()) }
       : {}),
@@ -81,7 +85,7 @@ beforeAll(async () => {
         config: {
           name: "gateway-test",
           compatibilityDate: "2026-12-01",
-          compatibilityFlags: ["nodejs_compat"],
+          compatibilityFlags: ["nodejs_als"],
           manifest: manifest(gateway),
           env: {
             DB: { type: "d1", name: "test-db" },
@@ -173,11 +177,22 @@ describe("Worker gateway over real MCP HTTP", () => {
         ]);
         if (mode === "auto")
           expect(result).toMatchObject({ ttlMs: 0, cacheScope: "private" });
+        // Single-server mode has no change feed, so it must not promise one.
+        expect(sdk.getServerCapabilities()?.tools?.listChanged).toBeUndefined();
         const call = await sdk.callTool({
           name: "demo__echo",
           arguments: { message: "fake greeting" },
         });
         expect(call.content).toEqual([{ type: "text", text: "fake greeting" }]);
+        // Tool errors are results, not protocol failures: they pass through intact.
+        const failed = await sdk.callTool({
+          name: "demo__echo",
+          arguments: { message: "synthetic-tool-error" },
+        });
+        expect(failed).toMatchObject({
+          isError: true,
+          content: [{ type: "text", text: "synthetic tool failure" }],
+        });
       } finally {
         await sdk.close();
       }
@@ -288,23 +303,69 @@ it("sets no-store on successful protocol responses and accepts case-insensitive 
   expect(response.status).toBe(200);
   expect(response.headers.get("Cache-Control")).toBe("no-store");
 });
-it("throttles unknown keys before D1 and rejects unauthenticated GET/OPTIONS", async () => {
+it("rejects unauthenticated GET/OPTIONS", async () => {
   for (const method of ["GET", "OPTIONS"]) {
     expect((await localFetch("http://localhost/mcp", { method })).status).toBe(
       401,
     );
   }
-  const response = await localFetch("http://localhost/mcp", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ty_test_${"z".repeat(43)}`,
-      "x-test-limited": "1",
-    },
-  });
-  expect(response.status).toBe(429);
 });
-it.each(["{", "[]", "null", "x".repeat(70_000)])(
-  "rejects invalid JSON, batches and oversized bodies",
+describe("rate limits", () => {
+  const unknown = `ty_test_${"z".repeat(43)}`;
+  const listing = (key: string, headers: Record<string, string>) =>
+    localFetch("http://localhost/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        ...headers,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+  it("throttles every client before D1, valid key or not, with Retry-After", async () => {
+    for (const key of [unknown, token]) {
+      const response = await listing(key, {
+        "x-test-limited": "CLIENT_LIMITER",
+      });
+      expect(response.status).toBe(429);
+      expect(response.headers.get("Retry-After")).toBe("60");
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+    }
+  });
+  it("spends the strict budget only on failed or missing credentials", async () => {
+    const exhausted = { "x-test-limited": "AUTH_LIMITER" };
+    for (const key of [unknown, "malformed"])
+      expect((await listing(key, exhausted)).status).toBe(429);
+    expect((await listing(token, exhausted)).status).toBe(200);
+  });
+  it("limits authenticated agents on their own budget", async () => {
+    const exhausted = { "x-test-limited": "AGENT_LIMITER" };
+    const response = await listing(token, exhausted);
+    expect(response.status).toBe(429);
+    expect(response.headers.get("Retry-After")).toBe("60");
+    expect((await listing(unknown, exhausted)).status).toBe(401);
+  });
+  it("refuses requests without a usable client address instead of pooling them", async () => {
+    // workerd itself supplies an address when the header is absent or empty; the
+    // missing case is covered by the clientBucket unit tests.
+    for (const address of ["unknown", "300.1.1.1"]) {
+      const response = await listing(token, { "CF-Connecting-IP": address });
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({
+        error: "client_address_unavailable",
+      });
+    }
+  });
+});
+it.each([
+  "{",
+  "[]",
+  JSON.stringify([{ jsonrpc: "2.0", id: 1, method: "tools/list" }]),
+  "null",
+  "x".repeat(70_000),
+])(
+  "rejects invalid JSON, empty and non-empty batches and oversized bodies",
   async (body) => {
     const response = await localFetch("http://localhost/mcp", {
       method: "POST",

@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "69500b70-6454-45bb-89e9-1152f240d479",
-  "prevId": "c41b1b99-c370-4858-a6a3-d7f6d177680e",
+  "id": "4bf319a2-d40f-4f4a-a52d-d2e9aa477758",
+  "prevId": "e0a3afd9-de64-4775-9b99-3cab6046db60",
   "tables": {
     "agent_profiles": {
       "name": "agent_profiles",
@@ -652,14 +652,6 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
-        },
-        "present": {
-          "name": "present",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 1
         }
       },
       "indexes": {},
@@ -681,12 +673,7 @@
         }
       },
       "uniqueConstraints": {},
-      "checkConstraints": {
-        "catalog_presence": {
-          "name": "catalog_presence",
-          "value": "\"tool_catalog\".\"present\" in (0,1)"
-        }
-      }
+      "checkConstraints": {}
     },
     "tool_versions": {
       "name": "tool_versions",

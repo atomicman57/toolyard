@@ -30,15 +30,19 @@ const handler = createMcpHandler(() => {
       },
     ],
   }));
-  server.setRequestHandler("tools/call", async (request) => ({
-    content: [
-      {
-        type: "text",
-        // biome-ignore lint/complexity/useLiteralKeys: strict index-signature access
-        text: String(request.params.arguments?.["message"] ?? "fake-result"),
-      },
-    ],
-  }));
+  server.setRequestHandler("tools/call", async (request) => {
+    // biome-ignore lint/complexity/useLiteralKeys: strict index-signature access
+    const message = String(request.params.arguments?.["message"] ?? "");
+    // A tool-level failure is a successful JSON-RPC result with isError set.
+    if (message === "synthetic-tool-error")
+      return {
+        isError: true,
+        content: [{ type: "text" as const, text: "synthetic tool failure" }],
+      };
+    return {
+      content: [{ type: "text" as const, text: message || "fake-result" }],
+    };
+  });
   return server;
 });
 const excessive = createMcpHandler(() => {
@@ -84,6 +88,10 @@ export default {
       });
     if (url.pathname === "/__change") {
       description = url.searchParams.get("text") ?? "Changed echo";
+      // `silent=1` changes the definition without telling anyone, like an
+      // upstream that never sends list_changed.
+      if (url.searchParams.get("silent") === "1")
+        return Response.json({ changed: true });
       handler.notify.toolsChanged();
       for (const listener of legacyListeners) {
         try {

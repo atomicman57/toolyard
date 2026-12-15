@@ -7,9 +7,19 @@ verified address-pinning egress adapter, vault keyring and admin-session verifie
 No runtime implementation of core, OAuth or action approvals is included here.
 Definition approval below is registry administration, not action approval (#4).
 
+Registry mode is chosen at composition (`createGateway({ registry: { core } })`),
+never inferred from bindings. Only registry mode advertises
+`tools.listChanged`. If it is configured without a `REGISTRY` binding, requests
+fail with 503. Without registry mode the gateway proxies one enabled server live,
+and `/admin/*` answers 503.
+
 The injected admin verifier returns an issued workspace scope, never a workspace
 from request data. MCP keys cannot authorize `/admin/*`; cross-origin mutations
-are rejected and request bodies are capped. Current registry transports are
+are rejected and request bodies are capped. Admin routes share the per-client
+`CLIENT_LIMITER`, and failed admin authentication spends the strict
+`AUTH_LIMITER` budget, like `/mcp`. Malformed JSON, %-encoding or fields return
+400 `invalid_request`. An approval body needs a string `name` and a 64-hex
+`fingerprint`. Current registry transports are
 bearer HTTP only. Unsupported connector/OAuth registrations fail explicitly.
 
 | Admin operation                                 | Route                                                        |
@@ -26,28 +36,43 @@ current `tool_catalog` store the allow-listed definition and owner fingerprint.
 The current row retains the last approved definition, so an admin can compare
 both complete definitions without rendering untrusted description HTML. Approval
 compares the current fingerprint and returns 409 for a stale review. Removed tools
-lose approval, including on reappearance. Endpoint changes clear the old catalog.
+lose approval, including on reappearance. Agents are served the approved
+definition text, never the latest observation, and only while the approved
+fingerprint still equals the current one.
+
+Any URL change clears the server's catalog and health in the same D1 batch as the
+update. A change of origin (scheme, host or port), including a switch to a
+connector, also deletes the server's stored secrets in that batch, so a credential
+issued for one host can never be sent to another. The PATCH response reports
+`credentialCleared: true`, and the credential must be stored again for the new
+endpoint. Renaming or disabling never validates the stored URL, so a legacy
+unsafe row can always be taken offline. Enabling, or writing a new URL, does.
+
 A workspace is capped at 64 servers, 256 current tools and 1 MiB of definitions.
-History retention is an owner deployment concern; no pruning policy is invented.
+`tool_versions` keeps the newest 16 observed definitions per tool. The approved
+baseline lives on the catalog row, so pruning never loses it.
 
 Only enabled servers' approved current versions enter agent catalogs, through
 injected policy. Calls reread the live upstream definition without the v0 list
 cache and compare its fingerprint before invoking it. Drift prevents the call and
 requests a resync. This closes a stale synchronization window; it cannot make an
-untrusted upstream execute the meaning stated in its description.
+untrusted upstream execute the meaning stated in its description. The check
+always lists the upstream afresh; the 5-second list cache never applies to it.
 
 A named Durable Object per workspace serializes mutations and commits each
 snapshot through a D1 batch. Every Worker isolate forwards to that same object.
 After approval, removal, quarantine, endpoint change or health visibility change,
 it emits **invalidation only**, never names/definitions, to connected agents.
+Changes within 250 ms are coalesced into one notification per stream.
 Each agent refetches through current authentication and policy. Legacy clients
 use authenticated GET SSE; modern clients use `subscriptions/listen` with
 `notifications.toolsListChanged: true`. Modern frames carry subscription IDs.
 The fan-out is deliberately not an isolate-local SDK notifier.
 
-There are at most 128 streams per workspace, each lasting at most 60 seconds.
-Slow consumers are closed rather than accumulating an unbounded backlog. A
-revoked agent is checked before each notification. Connections are transient:
+There are at most 128 streams per workspace and 4 per agent, each lasting at most
+60 seconds. A stream holds at most 16 undelivered frames; a consumer that falls
+that far behind is closed rather than buffered. Revocation is checked for all
+listening agents in a single read before each notification. Connections are transient:
 after an object restart or reconnect, clients must refetch the current catalog;
 there is no durable notification replay guarantee. Zero-TTL list hints and
 no-store headers prevent treating a disconnected stream as a durable cache.
@@ -56,10 +81,16 @@ The coordinator uses SDK modern subscriptions or legacy unsolicited notification
 to resync on upstream changes. Watches have a 55-second lease, renew via alarms,
 and use bounded retry backoff on failure. Health cron is every five minutes;
 `MAINTENANCE_WORKSPACES` is a trusted deployment list, not an agent parameter.
-Three consecutive sync/probe failures mark a server down and open its circuit for
-30 seconds; the next permitted successful probe resets it. Discovery and probes
+The cron probes every listed workspace, even when some fail, then reports all
+the failures together.
+Three consecutive upstream failures (transport or protocol errors from the
+server) mark it down and open its circuit for 30 seconds. Local faults such as a
+missing credential, vault, fingerprinting, quota or D1 errors fail the sync but
+don't count against the server's health; the next permitted successful probe resets it. Discovery and probes
 have a five-second timeout. The coordinator is the sole registry writer: callers
-must not bypass it with direct repository mutations.
+must not bypass it with direct repository mutations, and
+`tests/registry-writer.test.ts` fails if runtime code outside the coordinator
+calls a server or catalog write.
 
 `pnpm check` verifies two independent gateway Workers sharing a real Durable
 Object and D1: quarantine, exact/stale approvals, approved baseline, cross-isolate

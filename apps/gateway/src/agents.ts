@@ -7,7 +7,7 @@ const validName = (name: unknown): name is string =>
 export async function manageAgents(
   request: Request,
   repo: ScopedRepositories,
-  publish: () => Promise<void>,
+  publish: () => void,
 ): Promise<Response | undefined> {
   const parts = new URL(request.url).pathname
     .split("/")
@@ -44,7 +44,7 @@ export async function manageAgents(
     }
     if (id && request.method === "POST" && parts[2] === "revoke") {
       const revoked = await repo.agents.revoke(id, Date.now());
-      if (revoked) await publish();
+      if (revoked) publish();
       return json({ revoked }, revoked ? 200 : 404);
     }
     if (id && parts[2] === "profiles") {
@@ -67,7 +67,7 @@ export async function manageAgents(
         if (input.profileIds.some((id) => !known.has(id)))
           return json({ error: "invalid_membership" }, 400);
         const assigned = await repo.profiles.assign(id, input.profileIds);
-        if (assigned) await publish();
+        if (assigned) publish();
         return json({ assigned }, assigned ? 200 : 409);
       }
     }
@@ -89,7 +89,7 @@ export async function manageAgents(
         return json({ error: "not_found" }, 404);
       if (request.method === "DELETE" && parts.length === 2) {
         await repo.profiles.remove(id);
-        await publish();
+        publish();
         return new Response(null, { status: 204, headers });
       }
       if (parts[2] === "rules") {
@@ -128,12 +128,12 @@ export async function manageAgents(
             effect: input.effect,
             priority: input.priority,
           });
-          await publish();
+          publish();
           return json({ id: ruleId }, 201);
         }
         if (parts[3] && request.method === "DELETE") {
           const removed = await repo.profiles.removeRule(id, parts[3]);
-          if (removed) await publish();
+          if (removed) publish();
           return json({ removed }, removed ? 200 : 404);
         }
       }

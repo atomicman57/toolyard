@@ -19,10 +19,8 @@ CREATE TABLE `tool_catalog` (
 	`definition` text NOT NULL,
 	`approved_fingerprint` text,
 	`approved_definition` text,
-	`present` integer DEFAULT 1 NOT NULL,
 	PRIMARY KEY(`workspace_id`, `server_id`, `name`),
-	FOREIGN KEY (`workspace_id`,`server_id`) REFERENCES `servers`(`workspace_id`,`id`) ON UPDATE no action ON DELETE cascade,
-	CONSTRAINT "catalog_presence" CHECK("tool_catalog"."present" in (0,1))
+	FOREIGN KEY (`workspace_id`,`server_id`) REFERENCES `servers`(`workspace_id`,`id`) ON UPDATE no action ON DELETE cascade
 );
 --> statement-breakpoint
 CREATE TABLE `tool_versions` (
