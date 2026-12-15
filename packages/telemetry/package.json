@@ -13,5 +13,8 @@
   "devDependencies": {
     "@toolyard/config": "workspace:*"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "@toolyard/core": "workspace:*"
+  }
 }

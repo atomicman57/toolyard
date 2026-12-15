@@ -22,7 +22,9 @@ interface Rule {
  * harness provisions workspaces, then registers the upstream and stores its bearer
  * through /admin/servers.
  */
-export async function e2eSandbox(options: { approvals?: boolean } = {}) {
+export async function e2eSandbox(
+  options: { approvals?: boolean; audit?: boolean } = {},
+) {
   const sandbox = await registryHarness({ nativeLimiter: true, ...options });
   const clients: Client[] = [];
   const leaks: string[] = [];

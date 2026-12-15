@@ -12,6 +12,7 @@ import { OWNER_TOKEN_HASH } from "./owner";
 
 interface Bindings extends GatewayBindings {
   LIMITER_MODE?: string;
+  AUDIT?: string;
   DOWNSTREAM: { fetch: typeof fetch };
 }
 let application: ReturnType<typeof createGateway> | undefined;
@@ -33,6 +34,7 @@ export default {
     if (!application)
       application = createGateway({
         scope: workspaceScope("workspace-a"),
+        audit: env.AUDIT === "on",
         ...(env.APPROVALS ? { approvals: { holdMs: 0 } } : {}),
         // Registry mode wherever the suite binds the coordinator.
         ...(env.REGISTRY ? { registry: { core } } : {}),

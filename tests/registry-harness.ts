@@ -36,6 +36,7 @@ export async function registryHarness(
     grantDefaultAgent?: boolean;
     nativeLimiter?: boolean;
     approvals?: boolean;
+    audit?: boolean;
   } = {},
 ) {
   const { grantDefaultAgent = false, nativeLimiter = false } = options;
@@ -162,6 +163,12 @@ export async function registryHarness(
           manifest: gateway,
           env: {
             DB,
+            ...(options.audit
+              ? {
+                  EVENTS: { type: "queue" as const, name: "test-events" },
+                  AUDIT: { type: "text" as const, value: "on" },
+                }
+              : {}),
             REGISTRY,
             ...(options.approvals
               ? {
@@ -214,6 +221,18 @@ export async function registryHarness(
           compatibilityDate: "2026-12-01",
           compatibilityFlags: ["nodejs_als"],
           manifest: coordinator,
+          ...(options.audit
+            ? {
+                triggers: [
+                  {
+                    type: "queue" as const,
+                    name: "test-events",
+                    maxBatchSize: 1,
+                    maxBatchTimeout: 0,
+                  },
+                ],
+              }
+            : {}),
           exports: {
             TestApprovalDO: { type: "durable-object", storage: "sqlite" },
             TestRegistryCoordinator: {
@@ -221,7 +240,14 @@ export async function registryHarness(
               storage: "sqlite",
             },
           },
-          env: { DB, DOWNSTREAM, REGISTRY },
+          env: {
+            DB,
+            DOWNSTREAM,
+            REGISTRY,
+            ...(options.audit
+              ? { EVENTS: { type: "queue" as const, name: "test-events" } }
+              : {}),
+          },
         },
       },
       {

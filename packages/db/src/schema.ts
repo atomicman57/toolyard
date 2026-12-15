@@ -351,3 +351,23 @@ export const oauthConnections = sqliteTable(
     ),
   ],
 );
+
+/** Append-only journal; RegistryCoordinator is its sole writer per workspace. */
+export const auditEvents = sqliteTable(
+  "audit_events",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id),
+    sequence: integer("sequence").notNull(),
+    id: text("id").notNull(),
+    payload: text("payload").notNull(),
+    previousHash: text("previous_hash").notNull(),
+    hash: text("hash").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.sequence] }),
+    unique().on(t.workspaceId, t.id),
+    check("audit_positive_sequence", sql`${t.sequence} > 0`),
+  ],
+);

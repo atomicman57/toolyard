@@ -28,7 +28,19 @@ export class TestRegistryCoordinator extends RegistryCoordinator {
     };
   }
 }
-export default { fetch: () => new Response(null, { status: 404 }) };
+
+import type { MessageBatch, Queue } from "@cloudflare/workers-types";
+import {
+  consumeEvents,
+  type GatewayEvent,
+} from "../../apps/gateway/src/events";
+export default {
+  fetch: () => new Response(null, { status: 404 }),
+  queue: (
+    batch: MessageBatch<GatewayEvent>,
+    env: RegistryBindings & { DOWNSTREAM: { fetch: typeof fetch } },
+  ) => consumeEvents(batch, env, syntheticEgress(env.DOWNSTREAM)),
+};
 
 import {
   ApprovalDO,
@@ -49,6 +61,9 @@ export class TestApprovalDO extends ApprovalDO {
           ),
       },
       ttlMs: 1500,
+      ...((this.env as { EVENTS?: Queue<GatewayEvent> }).EVENTS
+        ? { events: (this.env as { EVENTS: Queue<GatewayEvent> }).EVENTS }
+        : {}),
     };
   }
 }

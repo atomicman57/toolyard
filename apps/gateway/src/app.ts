@@ -7,6 +7,7 @@ import type {
   D1Database,
   DurableObjectNamespace,
   KVNamespace,
+  Queue,
 } from "@cloudflare/workers-types";
 import {
   INVALID_PARAMS,
@@ -14,6 +15,7 @@ import {
   Server,
 } from "@modelcontextprotocol/server";
 import {
+  argumentsHash,
   type GatewayCore,
   type PolicyRule,
   type RegistryCore,
@@ -31,6 +33,7 @@ import {
   publicTool,
   type Tool,
 } from "@toolyard/proxy";
+import { type AuditEvent, type Span, traceContext } from "@toolyard/telemetry";
 import type { Keyring } from "@toolyard/vault";
 import { createMcpHandler } from "agents/mcp/server";
 import { type Context, Hono } from "hono";
@@ -44,6 +47,7 @@ import {
   CLIENT_METADATA_PATH,
   clientDocument,
 } from "./downstream-oauth";
+import { type GatewayEvent, journalEvent } from "./events";
 import { registryRequest } from "./registry";
 
 export interface RateLimiter {
@@ -54,6 +58,7 @@ export interface GatewayBindings {
   DB: D1Database;
   REGISTRY?: DurableObjectNamespace;
   APPROVALS?: DurableObjectNamespace;
+  EVENTS?: Queue<GatewayEvent>;
   /** Clients, grants and token hashes; required once `oauth` is composed. */
   OAUTH_KV?: KVNamespace;
   /** Every request, before D1: bounds database reads per client network. */
@@ -78,6 +83,7 @@ export interface GatewayDependencies {
   readonly registry?: { readonly core: RegistryCore };
   /** OAuth 2.1 sign-in for agents, beside API keys. Without it only keys work. */
   readonly oauth?: AgentOAuth;
+  readonly audit?: boolean;
   readonly approvals?: { readonly holdMs?: number };
   readonly authenticateAdmin?: (
     request: Request,
@@ -91,6 +97,10 @@ interface RequestState {
   readonly request: Request;
   readonly registry: DurableObjectNamespace | undefined;
   readonly approvals: DurableObjectNamespace | undefined;
+  readonly events: Queue<GatewayEvent> | undefined;
+  readonly spans: Span[];
+  trace?: Span;
+  approvalId?: string;
 }
 /** Rate-limit bucket for the trusted Cloudflare client address. IPv6 clients
  * control a whole /64, so they share one bucket; IPv4 (and IPv4-mapped IPv6)
@@ -186,7 +196,36 @@ export function createGateway(dependencies: GatewayDependencies) {
       (connection) =>
         operation(
           {
-            call: (name, args) => connection.remote.call(name, args),
+            call: async (name, args) => {
+              const parent = current().trace;
+              if (!parent) return connection.remote.call(name, args);
+              const span: Span = {
+                traceId: parent.traceId,
+                spanId: crypto.randomUUID().replaceAll("-", "").slice(0, 16),
+                parentSpanId: parent.spanId,
+                name: `execute_tool ${name}`,
+                kind: 3,
+                startMs: Date.now(),
+                endMs: Date.now(),
+                tool: dependencies.core.exposedName(
+                  connection.server.slug,
+                  name,
+                ),
+                error: true,
+              };
+              try {
+                const result = await connection.remote.call(
+                  name,
+                  args,
+                  `00-${span.traceId}-${span.spanId}-01`,
+                );
+                span.error = result.isError === true;
+                return result;
+              } finally {
+                span.endMs = Date.now();
+                current().spans.push(span);
+              }
+            },
             list: async () => {
               if (options.fresh) return connection.remote.list();
               const cached = catalogs.get(connection.version);
@@ -325,95 +364,176 @@ export function createGateway(dependencies: GatewayDependencies) {
       }
     });
     server.setRequestHandler("tools/call", async (request) => {
-      try {
-        if (registry) {
-          const entry = (await registryEntries()).find(
-            (item) => item.exposed === request.params.name,
-          );
-          if (!entry) throw notFound();
-          const namespace = current().registry;
-          if (!namespace) throw new Error("Registry unavailable");
-          // Re-read the live definition, bypassing the list cache, so a change
-          // made since the last sync can't run under the old approval.
-          return await downstream(
-            async (remote) => {
-              const live = (await remote.list()).find(
-                (tool) => tool.name === entry.tool.name,
-              );
-              if (
-                !live ||
-                (await registry.core.fingerprint(publicTool(live))) !==
-                  entry.fingerprint
-              ) {
-                await registryRequest(
-                  namespace,
-                  dependencies.scope.workspaceId,
-                  `/servers/${encodeURIComponent(entry.server.id)}/sync`,
-                  "POST",
+      const invoke = async () => {
+        try {
+          if (registry) {
+            const entry = (await registryEntries()).find(
+              (item) => item.exposed === request.params.name,
+            );
+            if (!entry) throw notFound();
+            const namespace = current().registry;
+            if (!namespace) throw new Error("Registry unavailable");
+            // Re-read the live definition, bypassing the list cache, so a change
+            // made since the last sync can't run under the old approval.
+            return await downstream(
+              async (remote) => {
+                const live = (await remote.list()).find(
+                  (tool) => tool.name === entry.tool.name,
                 );
-                throw notFound();
-              }
-              if (entry.decision === "approve") {
-                const approvals = current().approvals;
-                if (!approvals) throw new Error("Approval unavailable");
-                const operation =
-                  request.params._meta?.["toolyard/operationId"] ?? "";
                 if (
-                  typeof operation !== "string" ||
-                  !/^[a-zA-Z0-9_-]{0,128}$/.test(operation)
-                )
+                  !live ||
+                  (await registry.core.fingerprint(publicTool(live))) !==
+                    entry.fingerprint
+                ) {
+                  await registryRequest(
+                    namespace,
+                    dependencies.scope.workspaceId,
+                    `/servers/${encodeURIComponent(entry.server.id)}/sync`,
+                    "POST",
+                  );
                   throw notFound();
-                const pending = await requireApproval(
-                  approvals,
-                  dependencies.scope.workspaceId,
-                  {
-                    agentId: current().agentId,
-                    serverId: entry.server.id,
-                    tool: entry.tool.name,
-                    fingerprint: entry.fingerprint,
-                    args: request.params.arguments ?? {},
-                    operationId: operation,
-                  },
-                  current().request.signal,
-                  dependencies.approvals?.holdMs,
+                }
+                if (entry.decision === "approve") {
+                  const approvals = current().approvals;
+                  if (!approvals) throw new Error("Approval unavailable");
+                  const operation =
+                    request.params._meta?.["toolyard/operationId"] ?? "";
+                  if (
+                    typeof operation !== "string" ||
+                    !/^[a-zA-Z0-9_-]{0,128}$/.test(operation)
+                  )
+                    throw notFound();
+                  const pending = await requireApproval(
+                    approvals,
+                    dependencies.scope.workspaceId,
+                    {
+                      agentId: current().agentId,
+                      serverId: entry.server.id,
+                      tool: entry.tool.name,
+                      fingerprint: entry.fingerprint,
+                      args: request.params.arguments ?? {},
+                      operationId: operation,
+                    },
+                    current().request.signal,
+                    dependencies.approvals?.holdMs,
+                  );
+                  if (pending) return pending;
+                  // A hold may span a revocation or policy/catalog edit. Check all
+                  // authorization again before spending the single-use decision.
+                  const agent = await current().repo.agents.get(
+                    current().agentId,
+                  );
+                  if (!agent || agent.revokedAt !== null) throw notFound();
+                  current().rules = await current().repo.profiles.forAgent(
+                    current().agentId,
+                  );
+                  const fresh = (await registryEntries()).find(
+                    (item) =>
+                      item.exposed === entry.exposed &&
+                      item.fingerprint === entry.fingerprint,
+                  );
+                  if (!fresh) throw notFound();
+                }
+                return remote.call(
+                  entry.tool.name,
+                  request.params.arguments ?? {},
                 );
-                if (pending) return pending;
-                // A hold may span a revocation or policy/catalog edit. Check all
-                // authorization again before spending the single-use decision.
-                const agent = await current().repo.agents.get(
-                  current().agentId,
-                );
-                if (!agent || agent.revokedAt !== null) throw notFound();
-                current().rules = await current().repo.profiles.forAgent(
-                  current().agentId,
-                );
-                const fresh = (await registryEntries()).find(
-                  (item) =>
-                    item.exposed === entry.exposed &&
-                    item.fingerprint === entry.fingerprint,
-                );
-                if (!fresh) throw notFound();
-              }
-              return remote.call(
-                entry.tool.name,
-                request.params.arguments ?? {},
-              );
-            },
-            { server: entry.server, fresh: true },
+              },
+              { server: entry.server, fresh: true },
+            );
+          }
+          return await downstream(async (remote, registered) => {
+            const entry = (await visible(remote, registered)).find(
+              ({ exposed }) => exposed === request.params.name,
+            );
+            if (!entry) throw notFound();
+            // Arguments only; neither agent credentials nor untrusted request _meta pass downstream.
+            return remote.call(entry.tool.name, request.params.arguments ?? {});
+          });
+        } catch (error) {
+          if (error instanceof ProtocolError && error.code === INVALID_PARAMS)
+            throw notFound();
+          throw new ProtocolError(-32603, "Downstream unavailable");
+        }
+      };
+      if (!dependencies.audit) return invoke();
+      const context = current();
+      if (!context.registry || !context.events)
+        throw new ProtocolError(-32603, "Audit unavailable");
+      const id = crypto.randomUUID();
+      const at = Date.now();
+      const tool = /^[a-zA-Z0-9_-]{1,64}$/.test(request.params.name)
+        ? request.params.name
+        : "unknown";
+      const base = {
+        at,
+        kind: "call" as const,
+        agentId: context.agentId,
+        tool,
+        argsHash: argumentsHash(request.params.arguments ?? {}),
+      };
+      const trace = traceContext(
+        request.params._meta?.["traceparent"] ??
+          context.request.headers.get("traceparent"),
+      );
+      const span: Span = {
+        traceId: trace?.traceId ?? crypto.randomUUID().replaceAll("-", ""),
+        spanId: crypto.randomUUID().replaceAll("-", "").slice(0, 16),
+        ...(trace ? { parentSpanId: trace.parentSpanId } : {}),
+        name: `execute_tool ${tool}`,
+        kind: 2,
+        startMs: at,
+        endMs: at,
+        tool,
+        error: true,
+      };
+      context.trace = span;
+      const started: AuditEvent = {
+        ...base,
+        id: `${id}:started`,
+        status: "started",
+      };
+      await journalEvent(
+        context.registry,
+        dependencies.scope.workspaceId,
+        started,
+      );
+      let status = "error";
+      let approvalId: string | undefined;
+      try {
+        const result = await invoke();
+        const approval = (
+          result.structuredContent as
+            | { approval?: { id?: string; status?: string } }
+            | undefined
+        )?.approval;
+        status = approval?.status ?? (result.isError ? "error" : "ok");
+        approvalId = current().approvalId ?? approval?.id;
+        span.error = result.isError === true;
+        return result;
+      } finally {
+        span.endMs = Date.now();
+        const event: GatewayEvent = {
+          workspaceId: dependencies.scope.workspaceId,
+          event: {
+            ...base,
+            id: `${id}:finished`,
+            at: span.endMs,
+            status,
+            durationMs: span.endMs - at,
+            ...(approvalId ? { approvalId } : {}),
+          },
+          spans: [span, ...context.spans],
+        };
+        try {
+          await context.events.send(event);
+        } catch {
+          await journalEvent(
+            context.registry,
+            dependencies.scope.workspaceId,
+            event.event,
           );
         }
-        return await downstream(async (remote, registered) => {
-          const entry = (await visible(remote, registered)).find(
-            ({ exposed }) => exposed === request.params.name,
-          );
-          if (!entry) throw notFound();
-          // Arguments only; neither agent credentials nor untrusted request _meta pass downstream.
-          return remote.call(entry.tool.name, request.params.arguments ?? {});
-        });
-      } catch (error) {
-        if (error instanceof ProtocolError && error.code === INVALID_PARAMS)
-          throw notFound();
-        throw new ProtocolError(-32603, "Downstream unavailable");
       }
     });
     return server;
@@ -489,6 +609,8 @@ export function createGateway(dependencies: GatewayDependencies) {
     if (body && new TextEncoder().encode(body).length > MAX_ARGUMENT_BYTES)
       return context.json({ error: "body_too_large" }, 413);
     const path = new URL(context.req.url).pathname.slice("/admin".length);
+    if (path === "/events" || path.startsWith("/events/"))
+      return context.json({ error: "not_found" }, 404);
     if (path === "/approvals" || path.startsWith("/approvals/")) {
       if (!dependencies.approvals || !context.env.APPROVALS)
         return context.json({ error: "approval_unavailable" }, 503);
@@ -525,7 +647,7 @@ export function createGateway(dependencies: GatewayDependencies) {
     const response = await registryRequest(
       context.env.REGISTRY,
       scope.workspaceId,
-      path,
+      path + new URL(context.req.url).search,
       context.req.method,
       body,
     );
@@ -740,6 +862,8 @@ export function createGateway(dependencies: GatewayDependencies) {
         request: context.req.raw,
         registry: context.env.REGISTRY,
         approvals: context.env.APPROVALS,
+        events: context.env.EVENTS,
+        spans: [],
       },
       () => handler(context.req.raw, context.env, context.executionCtx),
     );
