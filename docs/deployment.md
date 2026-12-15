@@ -78,4 +78,5 @@ with the same canonical origin for both. Keep `/admin` on a private route/servic
 binding and route connector WebSocket upgrades directly. The console's public
 catch-all refuses `/admin`. Confirm cookies, RP and forwarded-host behavior on
 that preview before exposure. See the [release checklist](release-checklist.md).
-No deployment workflow or automatic cloud mutation is enabled by this candidate.
+The prepared demo-only workflow requires an explicit main-branch dispatch and
+operator-configured guards; no automatic cloud mutation runs on PRs or pushes.

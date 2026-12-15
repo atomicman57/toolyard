@@ -1,0 +1,56 @@
+name: Operator-approved synthetic demo deployment
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Type DEPLOY_SYNTHETIC_DEMO; demo-only project and resources must already exist"
+        required: true
+        type: string
+      enable_demo:
+        description: "Enable visitors only after preview signoff"
+        default: false
+        type: boolean
+permissions:
+  contents: read
+concurrency:
+  group: synthetic-demo-deployment
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && inputs.confirmation == 'DEPLOY_SYNTHETIC_DEMO' && vars.DEMO_DEPLOY_APPROVED == 'true'
+    environment: demo-preview
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      WRANGLER_SEND_METRICS: "false"
+      TURBO_TELEMETRY_DISABLED: "1"
+      DEMO_PUBLIC_ORIGIN: ${{ vars.DEMO_PUBLIC_ORIGIN }}
+      DEMO_D1_ID: ${{ vars.DEMO_D1_ID }}
+      DEMO_ENABLE: ${{ inputs.enable_demo && 'true' || 'false' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Render fixed demo configuration and inspect local packaging
+        run: |
+          node scripts/prepare-demo-config.mjs
+          pnpm exec wrangler deploy --dry-run --config apps/demo-servers/wrangler.jsonc
+          pnpm exec wrangler deploy --dry-run --config apps/gateway/wrangler.preview.generated.jsonc
+      # This job is never triggered by a PR/push. Configure required reviewers for
+      # demo-preview and a token scoped solely to the isolated demo account.
+      # Resources/migrations and DEMO_VAULT_KEY are provisioned manually beforehand.
+      - name: Deploy fake tools and synthetic demo (operator dispatch only)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.DEMO_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.DEMO_CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          pnpm exec wrangler deploy --config apps/demo-servers/wrangler.jsonc
+          pnpm exec wrangler deploy --config apps/gateway/wrangler.preview.generated.jsonc

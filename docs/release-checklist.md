@@ -22,6 +22,8 @@ a claim that deployment, tag, release or npm publishing has occurred.
 - [ ] Create demo and owner projects with separate credentials, databases, DOs,
       queues, domains/routes and secret-manager entries. The demo pipeline must have
       no owner deployment token. Configure protected deployment environments separately.
+      The prepared demo workflow is manual-only, main-only, and needs the explicit
+      DEMO_DEPLOY_APPROVED variable and a reviewer-protected demo-preview environment.
 - [ ] Replace placeholder IDs in private configs. Provision D1, OAuth KV,
       events queue + DLQ, REGISTRY/APPROVALS/CONNECTORS and all rate-limit bindings.
       Preserve DO migration tags and apply every D1 migration in order.
