@@ -4,15 +4,32 @@
   "compatibility_date": "2026-12-01",
   // AsyncLocalStorage is the only Node API the bundle imports (Agents request
   // context). nodejs_als exposes just that, not the whole nodejs_compat surface.
+  // Without global_fetch_strictly_public, OAuth client documents can't be fetched
+  // safely, so the gateway refuses to start.
   "compatibility_flags": ["nodejs_als", "global_fetch_strictly_public"],
+  // Both must be exactly "true" before the Worker answers anything but 503.
+  "vars": { "GATEWAY_ENABLED": "false", "EGRESS_VERIFIED": "false" },
+  // Agents' OAuth clients, grants and token hashes. Placeholder ID, as for D1 below.
+  "kv_namespaces": [
+    { "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }
+  ],
+  // Audit completions and approval notifications. Monitor and drain the DLQ.
+  "queues": {
+    "producers": [{ "binding": "EVENTS", "queue": "toolyard-events" }],
+    "consumers": [
+      {
+        "queue": "toolyard-events",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 5,
+        "dead_letter_queue": "toolyard-events-dlq"
+      }
+    ]
+  },
   // No public *.workers.dev route and no per-version preview URLs: the gateway is
   // reachable only through routes the deployment owner configures explicitly.
   "workers_dev": false,
   "preview_urls": false,
-  // Private deployment replaces the placeholder namespace ID.
-  "kv_namespaces": [
-    { "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }
-  ],
   "d1_databases": [
     {
       "binding": "DB",
@@ -27,6 +44,12 @@
   // returned as Retry-After. Keys are workspace-scoped; client keys use the
   // address for IPv4 and the /64 network for IPv6.
   "ratelimits": [
+    {
+      // Per agent and tool name, so one tool can't spend the agent's whole budget.
+      "name": "TOOL_LIMITER",
+      "namespace_id": "1004",
+      "simple": { "limit": 60, "period": 60 }
+    },
     {
       // All requests, before any D1 read: bounds database load per client.
       "name": "CLIENT_LIMITER",
@@ -48,6 +71,7 @@
   ],
   "durable_objects": {
     "bindings": [
+      { "name": "APPROVALS", "class_name": "ApprovalDO" },
       {
         "name": "REGISTRY",
         "class_name": "RegistryCoordinator"
@@ -58,7 +82,8 @@
     {
       "tag": "registry-v1",
       "new_sqlite_classes": ["RegistryCoordinator"]
-    }
+    },
+    { "tag": "approvals-v1", "new_sqlite_classes": ["ApprovalDO"] }
   ],
   "triggers": {
     "crons": ["*/5 * * * *"]

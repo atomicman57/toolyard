@@ -270,7 +270,7 @@ it("keeps the production entry closed", async () => {
   const response = await gateway.sandbox.request("/__production");
   expect(response.status).toBe(503);
   expect(response.headers.get("Cache-Control")).toBe("no-store");
-  expect(await response.json()).toEqual({ error: "core_contract_unavailable" });
+  expect(await response.json()).toEqual({ error: "gateway_unavailable" });
 });
 
 it("reached nothing outside the sandbox", () => {

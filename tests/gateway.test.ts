@@ -281,13 +281,13 @@ describe("Worker gateway over real MCP HTTP", () => {
       await sdk.close();
     }
   });
-  it("ships a production entry that fails closed until it is composed", async () => {
+  it("keeps the production entry disabled without configuration", async () => {
     const response = await localFetch("http://localhost/__production/mcp", {
       method: "POST",
     });
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({
-      error: "core_contract_unavailable",
+      error: "gateway_unavailable",
     });
   });
 });

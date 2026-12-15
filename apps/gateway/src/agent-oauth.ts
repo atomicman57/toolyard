@@ -116,7 +116,7 @@ export function agentOAuth(options: AgentOAuthOptions) {
   ): Promise<Response> {
     let presented: string | null;
     try {
-      presented = (await form(request.clone())).get("refresh_token");
+      presented = (await form(request.clone() as Request)).get("refresh_token");
     } catch {
       return Response.json(
         { error: "invalid_request" },

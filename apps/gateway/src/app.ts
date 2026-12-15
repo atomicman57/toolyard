@@ -965,7 +965,12 @@ export function createGateway(dependencies: GatewayDependencies) {
         events: context.env.EVENTS,
         spans: [],
       },
-      () => handler(context.req.raw, context.env, context.executionCtx),
+      () =>
+        handler(
+          context.req.raw,
+          context.env,
+          context.executionCtx as Parameters<typeof handler>[2],
+        ),
     );
     const headers = new Headers(response.headers);
     headers.set("Cache-Control", "no-store");

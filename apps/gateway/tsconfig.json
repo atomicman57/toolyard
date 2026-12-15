@@ -3,6 +3,6 @@
   "include": ["src/**/*.ts"],
   "compilerOptions": {
     "lib": ["ES2023", "DOM"],
-    "types": ["node"]
+    "types": ["node", "@cloudflare/workers-types"]
   }
 }
