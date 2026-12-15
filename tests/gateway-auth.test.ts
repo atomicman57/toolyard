@@ -63,6 +63,7 @@ it("keeps every wrangler limiter period equal to the advertised Retry-After", as
     "AGENT_LIMITER",
     "AUTH_LIMITER",
     "CLIENT_LIMITER",
+    "TOOL_LIMITER",
   ]);
   for (const { simple } of config.ratelimits)
     expect(simple.period).toBe(RATE_LIMIT_PERIOD_SECONDS);
