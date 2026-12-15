@@ -43,9 +43,24 @@ export async function webhookHeaders(
   timestamp: number,
   payload: string,
 ) {
+  // Standard Webhooks / HookRelay stores a base64 key with a whsec_ prefix.
+  // Keep explicit raw UTF-8 support for existing local configurations.
+  let bytes: Uint8Array<ArrayBuffer>;
+  if (secret.startsWith("whsec_")) {
+    const encoded = secret.slice(6);
+    if (
+      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
+        encoded,
+      ) ||
+      !encoded
+    )
+      throw new Error("Invalid webhook signing key");
+    bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
+  } else bytes = new TextEncoder().encode(secret);
+  if (!bytes.length) throw new Error("Invalid webhook signing key");
   const key = await crypto.subtle.importKey(
     "raw",
-    new TextEncoder().encode(secret),
+    bytes,
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],

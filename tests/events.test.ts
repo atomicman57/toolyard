@@ -77,3 +77,23 @@ it("keeps the journal workspace-scoped", async () => {
     .fetch("https://registry/audit");
   expect(await response.json()).toEqual({ rows: [], next: null });
 });
+
+it("matches HookRelay's public Standard Webhooks signing vector", async () => {
+  const { webhookHeaders } = await import("../apps/gateway/src/events");
+  // Public standard-webhooks/libraries v1.4.2 vector, also exercised by
+  // HookRelay internal/webhook/signature_test.go. This is not a real credential.
+  const secret = ["whsec", "MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"].join("_");
+  const headers = await webhookHeaders(
+    secret,
+    "msg_p5jXN8AQM9LWM0D4loKWxJek",
+    1614265330,
+    '{"test": 2432232314}',
+  );
+  expect(headers["webhook-signature"]).toBe(
+    "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=",
+  );
+  for (const malformed of ["", "whsec_", "whsec_!!", "whsec_YQ="])
+    await expect(webhookHeaders(malformed, "test", 1, "{}")).rejects.toThrow(
+      "Invalid webhook signing key",
+    );
+});
