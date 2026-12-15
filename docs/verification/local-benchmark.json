@@ -1,0 +1,22 @@
+{
+  "scope": "Local Miniflare synthetic echo, API-key authentication, no audit queue; not a deployed latency claim",
+  "runtime": {
+    "node": "v24.19.0",
+    "platform": "darwin",
+    "arch": "arm64"
+  },
+  "protocol": "2026-07-28",
+  "warmupPairs": 10,
+  "order": "alternating",
+  "direct": {
+    "samples": 50,
+    "p50Ms": 4.334,
+    "p95Ms": 7.232
+  },
+  "gateway": {
+    "samples": 50,
+    "p50Ms": 14.819,
+    "p95Ms": 22.554
+  },
+  "notes": "Gateway includes D1 profile checks, live definition recheck and two worker boundaries. Direct has one boundary. No LLM, external network, paid provider or real data. Deployment benchmark remains an operator release task."
+}

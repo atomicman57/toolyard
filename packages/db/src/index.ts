@@ -681,3 +681,53 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
     },
   };
 }
+
+/** Trusted ephemeral-demo cleanup only. Fixed table names, one scoped parameter
+ * per statement; child-first batch remains below D1's bound-parameter limit. */
+export async function removeWorkspace(
+  binding: D1Database,
+  scope: WorkspaceScope,
+): Promise<void> {
+  if (!issuedScopes.has(scope)) throw new RepositoryError("invalid_scope");
+  const children = [
+    "owner_challenges",
+    "owner_passkeys",
+    "owner_sessions",
+    "agent_key_events",
+    "agent_profiles",
+    "profile_rules",
+    "profiles",
+    "agents",
+    "oauth_connections",
+    "secrets",
+    "tool_risks",
+    "tool_catalog",
+    "tool_versions",
+    "server_health",
+    "servers",
+    "devices",
+    "audit_events",
+  ];
+  await binding.batch([
+    ...children.map((table) =>
+      binding
+        .prepare(`DELETE FROM ${table} WHERE workspace_id = ?`)
+        .bind(scope.workspaceId),
+    ),
+    binding
+      .prepare("DELETE FROM workspaces WHERE id = ?")
+      .bind(scope.workspaceId),
+  ]);
+}
+export async function workspaceExists(
+  binding: D1Database,
+  scope: WorkspaceScope,
+): Promise<boolean> {
+  if (!issuedScopes.has(scope)) throw new RepositoryError("invalid_scope");
+  return (
+    (await binding
+      .prepare("SELECT id FROM workspaces WHERE id = ?")
+      .bind(scope.workspaceId)
+      .first()) !== null
+  );
+}

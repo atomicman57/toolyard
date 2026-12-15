@@ -45,6 +45,10 @@ jobs:
         run: pnpm exec wrangler deploy --dry-run --config apps/dashboard/wrangler.jsonc
       - name: Validate fail-closed production bundle (no deployment)
         run: pnpm exec wrangler deploy --dry-run --config apps/gateway/wrangler.jsonc
+      - name: Validate synthetic-only demo packaging (no deployment)
+        run: |
+          pnpm exec wrangler deploy --dry-run --config apps/demo-servers/wrangler.jsonc
+          pnpm exec wrangler deploy --dry-run --config apps/gateway/wrangler.demo.jsonc
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
