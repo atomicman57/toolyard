@@ -52,6 +52,11 @@ export class RegistryCoordinator {
   protected readonly maxStreamsPerAgent: number = 4;
   /** Changes inside this window reach each listener as one list_changed frame. */
   protected readonly publishDelayMs: number = 250;
+  /** Upstream list_changed notices for one server start at most one sync per
+   * interval: the first runs at once, any others in the window fold into one
+   * trailing sync, so a noisy upstream cannot drive a full resync per notice.
+   */
+  protected readonly resyncIntervalMs: number = 2000;
   private queue: Promise<unknown> = Promise.resolve();
   private publishTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly listeners = new Set<Listener>();
@@ -59,6 +64,10 @@ export class RegistryCoordinator {
   private readonly watchRetries = new Map<
     string,
     { attempts: number; at: number }
+  >();
+  private readonly resyncs = new Map<
+    string,
+    { last: number; timer: ReturnType<typeof setTimeout> | undefined }
   >();
   protected runtime(): RegistryRuntime {
     throw new Error("Owner composition required");
@@ -101,18 +110,27 @@ export class RegistryCoordinator {
     // Notifications contain no names or definitions. Each agent refetches through
     // its current policy; revoked agents' streams are closed before delivery.
     const listeners = [...this.listeners];
-    let active: Set<string>;
+    let active: Set<string> | undefined;
     try {
       active = await this.repo().agents.active(
         listeners.map((listener) => listener.agent),
       );
-    } catch {
-      active = new Set();
+    } catch (error) {
+      // Fail safe: a failed revocation check must not silently drop every
+      // stream. The frame carries no tool data and each refetch re-authenticates,
+      // so a revoked agent learns nothing; its stream closes on the next check.
+      console.error(
+        JSON.stringify({
+          event: "registry.fanout.revocation_check_failed",
+          listeners: listeners.length,
+          error: error instanceof Error ? error.message : "unknown",
+        }),
+      );
     }
     for (const listener of listeners) {
       // A consumer that has not drained its backlog is closed, not buffered.
       if (
-        !active.has(listener.agent) ||
+        (active !== undefined && !active.has(listener.agent)) ||
         (listener.controller.desiredSize ?? 0) <= 0
       ) {
         this.close(listener);
@@ -239,7 +257,7 @@ export class RegistryCoordinator {
         server,
         (remote) =>
           remote.watch(async () => {
-            await this.serialize(() => this.sync(server));
+            this.requestResync(server);
           }),
         AbortSignal.any([controller.signal, AbortSignal.timeout(55_000)]),
       )
@@ -256,6 +274,25 @@ export class RegistryCoordinator {
           this.watchRetries.set(server.id, { attempts, at });
           await this.ctx.storage.setAlarm(at);
         }),
+    );
+  }
+  private requestResync(server: Server) {
+    const state = this.resyncs.get(server.id) ?? {
+      last: Number.NEGATIVE_INFINITY,
+      timer: undefined,
+    };
+    this.resyncs.set(server.id, state);
+    if (state.timer !== undefined) return;
+    state.timer = setTimeout(
+      () => {
+        state.timer = undefined;
+        state.last = Date.now();
+        // sync() re-reads the server and records upstream health itself.
+        this.ctx.waitUntil(
+          this.serialize(() => this.sync(server)).catch(() => {}),
+        );
+      },
+      Math.max(0, state.last + this.resyncIntervalMs - Date.now()),
     );
   }
   async alarm(): Promise<void> {
@@ -409,15 +446,20 @@ export class RegistryCoordinator {
               ...(body.url !== undefined ? { url: body.url } : {}),
               ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
             });
+            // A lost compare-and-swap means a concurrent write moved the
+            // endpoint after it was read; nothing changed, so the caller re-reads.
+            if (!updated)
+              return Response.json(
+                { error: "conflict", updated: false },
+                { status: 409, headers },
+              );
             this.stopWatch(id);
             this.publish();
             return Response.json(
               {
                 updated,
                 credentialCleared:
-                  updated &&
-                  body.url !== undefined &&
-                  !sameOrigin(server.url, body.url),
+                  body.url !== undefined && !sameOrigin(server.url, body.url),
               },
               { headers },
             );
@@ -486,6 +528,8 @@ export class RegistryCoordinator {
   private stopWatch(id: string) {
     this.watches.get(id)?.abort();
     this.watchRetries.delete(id);
+    clearTimeout(this.resyncs.get(id)?.timer);
+    this.resyncs.delete(id);
   }
 }
 async function json(request: Request): Promise<unknown> {
