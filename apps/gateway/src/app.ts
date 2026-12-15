@@ -15,7 +15,6 @@ import {
   Server,
 } from "@modelcontextprotocol/server";
 import {
-  argumentsHash,
   type GatewayCore,
   type PolicyRule,
   type RegistryCore,
@@ -33,13 +32,23 @@ import {
   publicTool,
   type Tool,
 } from "@toolyard/proxy";
-import { type AuditEvent, type Span, traceContext } from "@toolyard/telemetry";
+import {
+  type AuditEvent,
+  eventPayload,
+  type Span,
+  traceContext,
+} from "@toolyard/telemetry";
 import type { Keyring } from "@toolyard/vault";
 import { createMcpHandler } from "agents/mcp/server";
 import { type Context, Hono } from "hono";
 import ipaddr from "ipaddr.js";
 import type { AgentOAuth, OAuthBindings } from "./agent-oauth";
-import { approvalRequest, requireApproval } from "./approvals";
+import {
+  approvalRequest,
+  PendingApprovalLimitError,
+  requireApproval,
+} from "./approvals";
+import { keyedArgumentsHash } from "./arguments";
 import { boundedBody } from "./body";
 import { connectServer } from "./credentials";
 import {
@@ -210,7 +219,10 @@ export function createGateway(dependencies: GatewayDependencies) {
                     dependencies.scope.workspaceId,
                     "/leases",
                     "POST",
-                    JSON.stringify({ serverId: connection.server.id }),
+                    JSON.stringify({
+                      serverId: connection.server.id,
+                      agentId: current().agentId,
+                    }),
                   );
                   if (lease.ok) {
                     leaseId = ((await lease.json()) as { id: string }).id;
@@ -218,7 +230,7 @@ export function createGateway(dependencies: GatewayDependencies) {
                   }
                   if (lease.status !== 429 || Date.now() >= until)
                     throw new Error("Server busy");
-                  await new Promise((resolve) => setTimeout(resolve, 25));
+                  await new Promise((resolve) => setTimeout(resolve, 100));
                 }
               }
               try {
@@ -251,6 +263,8 @@ export function createGateway(dependencies: GatewayDependencies) {
                   current().spans.push(span);
                 }
               } finally {
+                // A failed release must not hide the result of a call that has
+                // already run. The lease expires by itself.
                 if (leaseId && namespace)
                   await registryRequest(
                     namespace,
@@ -261,7 +275,7 @@ export function createGateway(dependencies: GatewayDependencies) {
                       serverId: connection.server.id,
                       release: leaseId,
                     }),
-                  );
+                  ).catch(() => {});
               }
             },
             list: async () => {
@@ -448,29 +462,35 @@ export function createGateway(dependencies: GatewayDependencies) {
                       agentId: current().agentId,
                       serverId: entry.server.id,
                       tool: entry.tool.name,
+                      exposed: entry.exposed,
                       fingerprint: entry.fingerprint,
                       args: request.params.arguments ?? {},
                       operationId: operation,
                     },
                     current().request.signal,
                     dependencies.approvals?.holdMs,
+                    async () => {
+                      // A hold may span a revocation or policy/catalog edit. Check all
+                      // authorization again before spending the single-use decision.
+                      const agent = await current().repo.agents.get(
+                        current().agentId,
+                      );
+                      if (!agent || agent.revokedAt !== null) throw notFound();
+                      current().rules = await current().repo.profiles.forAgent(
+                        current().agentId,
+                      );
+                      const fresh = (await registryEntries()).find(
+                        (item) =>
+                          item.exposed === entry.exposed &&
+                          item.fingerprint === entry.fingerprint,
+                      );
+                      if (!fresh) throw notFound();
+                    },
+                    (id) => {
+                      current().approvalId = id;
+                    },
                   );
                   if (pending) return pending;
-                  // A hold may span a revocation or policy/catalog edit. Check all
-                  // authorization again before spending the single-use decision.
-                  const agent = await current().repo.agents.get(
-                    current().agentId,
-                  );
-                  if (!agent || agent.revokedAt !== null) throw notFound();
-                  current().rules = await current().repo.profiles.forAgent(
-                    current().agentId,
-                  );
-                  const fresh = (await registryEntries()).find(
-                    (item) =>
-                      item.exposed === entry.exposed &&
-                      item.fingerprint === entry.fingerprint,
-                  );
-                  if (!fresh) throw notFound();
                 }
                 return remote.call(
                   entry.tool.name,
@@ -489,6 +509,8 @@ export function createGateway(dependencies: GatewayDependencies) {
             return remote.call(entry.tool.name, request.params.arguments ?? {});
           });
         } catch (error) {
+          if (error instanceof PendingApprovalLimitError)
+            throw new ProtocolError(-32000, "Pending approval limit reached");
           if (error instanceof ProtocolError && error.code === INVALID_PARAMS)
             throw notFound();
           throw new ProtocolError(-32603, "Downstream unavailable");
@@ -508,7 +530,11 @@ export function createGateway(dependencies: GatewayDependencies) {
         kind: "call" as const,
         agentId: context.agentId,
         tool,
-        argsHash: argumentsHash(request.params.arguments ?? {}),
+        argsHash: await keyedArgumentsHash(
+          dependencies.keyring,
+          dependencies.scope.workspaceId,
+          request.params.arguments ?? {},
+        ),
       };
       const trace = traceContext(
         request.params._meta?.["traceparent"] ??
@@ -566,11 +592,24 @@ export function createGateway(dependencies: GatewayDependencies) {
         try {
           await context.events.send(event);
         } catch {
-          await journalEvent(
-            context.registry,
-            dependencies.scope.workspaceId,
-            event.event,
-          );
+          try {
+            await journalEvent(
+              context.registry,
+              dependencies.scope.workspaceId,
+              event.event,
+            );
+          } catch {
+            // The call has already run. An error here would hide its real outcome
+            // and invite a retry of a side effect, so log the completion instead.
+            // Its `started` row is in the journal without a `finished` one.
+            console.error(
+              JSON.stringify({
+                event: "audit.completion_lost",
+                workspaceId: dependencies.scope.workspaceId,
+                payload: eventPayload(event.event),
+              }),
+            );
+          }
         }
       }
     });

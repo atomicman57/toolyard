@@ -27,14 +27,14 @@ which can serve a deleted record for up to a minute elsewhere. Revoking an agent
 takes effect on the next request whatever KV says; its KV grants are then cleaned up.
 Revoking a single grant, or a token at the client's request, can lag by that minute.
 
-| Rule            | Value                                                                                                                              |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Audience        | `https://<gateway>/mcp` only, checked by the library and again by the gateway                                                      |
-| PKCE            | S256 for every client. The library allows confidential clients to omit it, so the gateway refuses                                  |
-| Access token    | 15 minutes                                                                                                                         |
-| Refresh token   | 30 days from consent, rotated on use. The previous one works until its successor is first used, so a lost response isn't a lockout |
-| Client identity | Metadata document first, then dynamic registration, which MCP deprecates but many clients still need                               |
-| Stored in KV    | Hashes of tokens and codes; grant contents encrypted under the token                                                               |
+| Rule            | Value                                                                                                                             |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Audience        | `https://<gateway>/mcp` only, checked by the library and again by the gateway                                                     |
+| PKCE            | S256 for every client. The library allows confidential clients to omit it, so the gateway refuses                                 |
+| Access token    | 15 minutes                                                                                                                        |
+| Refresh token   | 7 days from consent, rotated on use. The previous one works until its successor is first used, so a lost response isn't a lockout |
+| Client identity | Metadata document first, then dynamic registration, which MCP deprecates but many clients still need                              |
+| Stored in KV    | Hashes of tokens and codes; grant contents encrypted under the token                                                              |
 
 **The owner holds one random token**, `tyo_` plus 256 bits. The Worker is configured
 with its SHA-256. A fast hash is safe only because the token is random, so anything
@@ -58,7 +58,22 @@ agent names.
   carries no credentials and only a signed-in owner can trigger it at `/authorize`; a
   token request can only refetch the document of the client it names.
 - Registration is open, as clients need it to be. It spends the strict per-address
-  budget, and unused registrations expire after 30 days.
+  budget, and unused registrations expire after 7 days.
 - Rotating an agent's API key doesn't disconnect its OAuth clients. Revoking the agent
   disconnects everything.
 - Losing the owner token means setting a new hash. Nothing can recover the old one.
+
+**Refresh-token reuse revokes the grant.** `workers-oauth-provider` rejects a
+superseded refresh token but leaves its grant alive, and has no option to change that.
+The gateway wraps the token endpoint instead of reading the library's private records:
+it stores the hash of each refresh token it issues, with that grant's ID, for the
+token's lifetime. When the library answers `invalid_grant` to a token with such a
+record, the token was replayed, or was displaced by a replay, so the gateway calls the
+library's public `revokeGrant`. A token it never issued revokes nothing, so knowing a
+grant ID isn't enough to disconnect a client.
+
+This keeps the library's grace window for lost responses. Two parallel refreshes by one
+client can look like a fork and force a new consent. KV is eventually consistent across
+locations, so detection can lag by about a minute; the refresh lifetime was cut from 30
+to seven days to bound that exposure. A Durable Object per grant would make it strict,
+at the price of a second store for grants the library already owns.

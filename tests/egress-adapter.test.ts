@@ -17,6 +17,7 @@ interface Peer {
 /** A scripted connection that records what the adapter did with it. */
 function network(peer: (address: string) => Peer) {
   const dialed: string[] = [];
+  const serverNames: string[] = [];
   const closed: string[] = [];
   let sent = "";
   const connect: EgressConnect = ({ hostname }) => {
@@ -33,36 +34,39 @@ function network(peer: (address: string) => Peer) {
       readable: new ReadableStream(),
       writable: new WritableStream(),
       close,
-      startTls: () => ({
-        opened: script.tlsOpened ?? Promise.resolve({}),
-        close,
-        startTls: () => {
-          throw new Error("already TLS");
-        },
-        writable: new WritableStream({
-          write: (chunk: Uint8Array) => {
-            sent += new TextDecoder("latin1").decode(chunk);
+      startTls: ({ expectedServerHostname }) => {
+        serverNames.push(expectedServerHostname);
+        return {
+          opened: script.tlsOpened ?? Promise.resolve({}),
+          close,
+          startTls: () => {
+            throw new Error("already TLS");
           },
-        }),
-        readable: new ReadableStream<Uint8Array>(
-          {
-            pull(controller) {
-              const next = chunks.shift();
-              if (next !== undefined)
-                controller.enqueue(
-                  Uint8Array.from(next, (char) => char.charCodeAt(0)),
-                );
-              else if (!script.open) controller.close();
-              else return new Promise(() => {});
-              return undefined;
+          writable: new WritableStream({
+            write: (chunk: Uint8Array) => {
+              sent += new TextDecoder("latin1").decode(chunk);
             },
-          },
-          { highWaterMark: 0 },
-        ),
-      }),
+          }),
+          readable: new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                const next = chunks.shift();
+                if (next !== undefined)
+                  controller.enqueue(
+                    Uint8Array.from(next, (char) => char.charCodeAt(0)),
+                  );
+                else if (!script.open) controller.close();
+                else return new Promise(() => {});
+                return undefined;
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+        };
+      },
     };
   };
-  return { connect, dialed, closed, sent: () => sent };
+  return { connect, dialed, closed, serverNames, sent: () => sent };
 }
 const answer = async (wire: string | string[], init?: RequestInit) => {
   const net = network(() => ({
@@ -385,6 +389,16 @@ describe("DNS over HTTPS", () => {
       resolver(answers).egress.resolve("api.example"),
     ).rejects.toThrow();
   });
+  it.each(["127.1", "0x5db8d822", "093.184.216.34", "2606:4700:0:0:0:0:0:1"])(
+    "rejects noncanonical DoH text %s",
+    async (data) => {
+      await expect(
+        resolver({
+          A: { Status: 0, Answer: [{ type: 1, data }] },
+        }).egress.resolve("api.example"),
+      ).rejects.toThrow("Resolution failed");
+    },
+  );
   it("gives guardedFetch a private answer to refuse, so nothing is dialed", async () => {
     const net = network(() => ({}));
     const { egress } = resolver({
@@ -404,4 +418,14 @@ describe("DNS over HTTPS", () => {
     ).rejects.toThrow("Unsafe resolution");
     expect(net.dialed).toEqual([]);
   });
+});
+
+it("unbrackets an IPv6 literal for TLS identity verification", async () => {
+  const net = network(() => ({ wire: [head("200 OK", "Content-Length: 0")] }));
+  const response = await createPinnedEgress(net).fetch(
+    new Request("https://[2606:4700::1]/mcp"),
+    ["2606:4700::1"],
+  );
+  await response.text();
+  expect(net.serverNames).toEqual(["2606:4700::1"]);
 });

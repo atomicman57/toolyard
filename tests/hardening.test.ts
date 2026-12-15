@@ -1,5 +1,6 @@
 import type { DurableObjectNamespace } from "@cloudflare/workers-types";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { LIMITS } from "../packages/db/src/index";
 import { withDownstream } from "../packages/proxy/src/index";
 import fake from "../packages/testkit/src/fake-http";
 import { registryHarness } from "./registry-harness";
@@ -21,16 +22,33 @@ it("enforces a deployment-wide per-server cap, then releases a slot", async () =
       method: "POST",
       body: JSON.stringify(body),
     });
-  const slots = await Promise.all(
-    Array.from({ length: 10 }, () => lease({ serverId: "fake" })),
-  );
-  expect(slots.filter((s) => s.status === 200)).toHaveLength(8);
-  expect(slots.filter((s) => s.status === 429)).toHaveLength(2);
-  const first = (await slots.find((s) => s.status === 200)?.json()) as {
-    id: string;
+  const take = (agentId: string) => lease({ serverId: "fake", agentId });
+  const burst = async (agentId: string) => {
+    const slots = await Promise.all(
+      Array.from({ length: 6 }, async () => {
+        const response = await take(agentId);
+        return {
+          status: response.status,
+          body: (await response.json()) as { id?: string; error?: string },
+        };
+      }),
+    );
+    expect(slots.filter((s) => s.status === 200)).toHaveLength(
+      LIMITS.callsPerServerPerAgent,
+    );
+    return slots;
   };
-  await lease({ serverId: "fake", release: first.id });
-  expect((await lease({ serverId: "fake" })).status).toBe(200);
+  // One agent can't take the whole server.
+  const noisy = await burst("noisy");
+  expect(noisy.find((s) => s.status === 429)?.body.error).toBe("agent_busy");
+  await burst("other");
+  const full = await take("third");
+  expect(full.status).toBe(429);
+  expect(await full.json()).toEqual({ error: "server_busy" });
+  const held = noisy.find((s) => s.status === 200)?.body.id;
+  await lease({ serverId: "fake", release: held });
+  expect((await take("third")).status).toBe(200);
+  expect((await lease({ serverId: "fake" })).status).toBe(400);
   expect((await sandbox.admin("/leases", { serverId: "fake" })).status).toBe(
     404,
   );

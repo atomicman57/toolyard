@@ -25,6 +25,10 @@
   },
   "workers_dev": false,
   "preview_urls": false,
+  // Private deployment replaces the placeholder namespace ID.
+  "kv_namespaces": [
+    { "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }
+  ],
   "d1_databases": [
     {
       "binding": "DB",
