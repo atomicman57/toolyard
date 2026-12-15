@@ -39,6 +39,15 @@ export function productionConfiguration(env: ProductionBindings) {
     !env.TOOL_LIMITER
   )
     throw new Error("Required binding missing");
+  // Without it, fetching a client's metadata document could reach private addresses.
+  const runtime = globalThis as {
+    Cloudflare?: { compatibilityFlags?: Record<string, boolean> };
+  };
+  if (
+    runtime.Cloudflare?.compatibilityFlags?.["global_fetch_strictly_public"] !==
+    true
+  )
+    throw new Error("Required compatibility flag missing");
   if (
     !env.PUBLIC_ORIGIN ||
     new URL(env.PUBLIC_ORIGIN).origin !== env.PUBLIC_ORIGIN ||

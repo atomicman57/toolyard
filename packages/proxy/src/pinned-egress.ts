@@ -107,7 +107,10 @@ async function resolveHost(
   const addresses = [...new Set(answers.flat())];
   if (
     addresses.length > MAX_ADDRESSES ||
-    !addresses.every((address) => ipaddr.isValid(address))
+    !addresses.every(
+      (address) =>
+        ipaddr.isValid(address) && ipaddr.parse(address).toString() === address,
+    )
   )
     throw new Error("Resolution failed");
   return addresses;
@@ -168,7 +171,11 @@ export function createPinnedEgress(options: PinnedEgressOptions): PinnedEgress {
       const message = serializeRequest(request, url, body);
       let socket: EgressSocket | undefined;
       for (const address of addresses) {
-        socket = await dial(address, url.hostname, signal);
+        socket = await dial(
+          address,
+          url.hostname.replace(/^\[|\]$/g, ""),
+          signal,
+        );
         if (socket) break;
       }
       if (!socket) throw new Error("No supplied address was reachable");

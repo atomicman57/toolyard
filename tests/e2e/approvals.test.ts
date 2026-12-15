@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ApprovalView } from "../../apps/gateway/src/approvals";
+import { LIMITS } from "../../packages/db/src/index";
 import { e2eSandbox } from "./support";
 
 let gateway: Awaited<ReturnType<typeof e2eSandbox>>;
@@ -31,10 +32,10 @@ async function scenario() {
 }
 const decide = (id: string, decision: "approved" | "denied") =>
   gateway.admin(`/approvals/${id}/${decision}`, {});
-const list = async () =>
+const list = async (status = "pending") =>
   (
     await gateway.admin<{ approvals: ApprovalView[] }>(
-      "/approvals",
+      `/approvals?status=${status}`,
       undefined,
       "GET",
     )
@@ -42,6 +43,8 @@ const list = async () =>
 describe("single-use approvals through the official SDK", () => {
   it("shows approval tools and executes once after an idempotent owner decision", async () => {
     const s = await scenario();
+    const rawList = await gateway.sandbox.admin("/approvals", undefined, "GET");
+    expect(rawList.headers.get("Cache-Control")).toBe("no-store");
     expect((await s.client.listTools()).tools.map((t) => t.name)).toEqual([
       "demo__echo",
     ]);
@@ -56,9 +59,24 @@ describe("single-use approvals through the official SDK", () => {
     expect((await s.call()).structuredContent).toMatchObject({
       approval: { status: "consumed" },
     });
-    expect(
-      (await list()).find((a) => a.id === s.approval.id)?.args,
-    ).toBeUndefined();
+    expect((await list()).map((a) => a.id)).not.toContain(s.approval.id);
+    const consumed = (await list("consumed")).find(
+      (a) => a.id === s.approval.id,
+    );
+    expect(consumed).toMatchObject({ status: "consumed" });
+    expect(consumed?.args).toBeUndefined();
+  });
+  it("tells an agent when it has too many undecided approvals", async () => {
+    const s = await scenario();
+    const calls = await Promise.allSettled(
+      Array.from({ length: LIMITS.pendingApprovalsPerAgent + 4 }, (_, i) =>
+        s.call("Synthetic request", `flood-${i}`),
+      ),
+    );
+    const refused = calls.filter((call) => call.status === "rejected");
+    expect(refused.length).toBeGreaterThan(0);
+    for (const call of refused)
+      expect(String(call.reason)).toContain("Pending approval limit reached");
   });
   it("binds arguments and agent identity, with an explicit operation ID for new intent", async () => {
     const s = await scenario();
@@ -182,6 +200,13 @@ it("rejects a silent definition change made while the call waits for its owner",
     await held.upstream("/__change?text=Silently%20replaced&silent=1");
     await held.admin(`/approvals/${id}/approved`, {});
     expect(await outcome).toContain("Tool not found");
+    // Refused before the claim, so the decision is still unspent.
+    const unspent = await held.admin<{ approvals: ApprovalView[] }>(
+      "/approvals?status=approved",
+      undefined,
+      "GET",
+    );
+    expect(unspent.approvals.map((a) => a.id)).toContain(id);
     expect((await client.listTools()).tools).toEqual([]);
   } finally {
     await held.dispose();

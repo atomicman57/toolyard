@@ -99,13 +99,18 @@ export function ownerPasskeys(origin: string, owner: Owner, workspace: string) {
                 })),
               });
         const id = crypto.randomUUID();
-        await repo.passkeys.challenge(
+        const stored = await repo.passkeys.challenge(
           await hashApiKey(id),
           credentialId,
           options.challenge,
           purpose,
           Date.now() + 300_000,
         );
+        if (!stored)
+          return Response.json(
+            { error: "too_many_challenges" },
+            { status: 429, headers: { ...headers, "Retry-After": "60" } },
+          );
         return Response.json(options, {
           headers: {
             ...headers,

@@ -240,6 +240,9 @@ it("runs the owner journey with a virtual passkey, SDK approval, and audit", asy
     }
     await approval.locator('select[name="decision"]').selectOption("approved");
     await approval.getByRole("button", { name: "Confirm decision" }).click();
+    // Decided approvals leave the pending list and stay visible under their status.
+    await approval.waitFor({ state: "detached" });
+    await page.getByRole("link", { name: "approved", exact: true }).click();
     await approval.getByText("approved", { exact: true }).waitFor();
     expect(
       (await client.callTool({ name: "ui-demo__echo", arguments: args }))
