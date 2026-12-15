@@ -51,8 +51,11 @@ agent metadata are dropped. The gateway makes a child traceparent in downstream
 
 Pending approval notifications use the Standard Webhooks headers and HMAC-SHA256 over
 `webhook-id.webhook-timestamp.payload`, with `webhook-signature: v1,<base64>`.
-The signing key is the configured secret's raw UTF-8 bytes. Standard Webhooks libraries
-take a base64 `whsec_` secret, so give such a receiver the base64 of this one. A
-hookrelay receiver/bridge must preserve these exact bytes and validate timestamp
-freshness and event IDs. Notifications contain no arguments; owners read the inbox
+Use the same `whsec_<base64>` secret as HookRelay; Toolyard decodes the key bytes
+before signing. A shared public Standard Webhooks vector, also tested in HookRelay,
+checks byte-for-byte compatibility. Explicit raw UTF-8 secrets remain supported for
+local configurations, but a secret that starts with `whsec_` is always decoded, never
+used as raw text. With a webhook URL set, a missing or malformed secret stops the
+gateway from starting. Receivers must
+validate timestamp freshness and event IDs. Notifications contain no arguments; owners read the inbox
 through the authenticated admin API. Optional delivery never authorizes a call.
