@@ -7,11 +7,24 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "typecheck": "tsc --project tsconfig.json",
-    "build": "tsc --project tsconfig.json --noEmit false --outDir dist --rootDir src"
+    "typecheck": "next typegen && tsc --project tsconfig.json",
+    "build": "next build",
+    "dev": "next dev --hostname 127.0.0.1",
+    "build:worker": "opennextjs-cloudflare build"
   },
   "devDependencies": {
-    "@toolyard/config": "workspace:*"
+    "@toolyard/config": "workspace:*",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "next": "16.5.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "@simplewebauthn/browser": "14.2.0",
+    "@opennextjs/cloudflare": "1.21.0",
+    "server-only": "0.0.1",
+    "@toolyard/cli": "workspace:*"
+  }
 }

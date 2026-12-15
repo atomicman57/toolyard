@@ -16,26 +16,28 @@
     "audit:deps": "pnpm audit --audit-level high",
     "build": "turbo run build",
     "db:generate": "drizzle-kit generate",
-    "test:e2e": "vitest run --config vitest.e2e.config.ts"
+    "test:e2e": "pnpm --filter @toolyard/dashboard build:worker && vitest run --config vitest.e2e.config.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
     "@cloudflare/workers-types": "5.20261210.1",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/conformance": "0.1.16",
+    "@playwright/test": "1.66.0",
+    "@simplewebauthn/browser": "14.2.0",
     "@types/node": "24.10.1",
     "@vitest/coverage-v8": "5.1.2",
+    "chrome-launcher": "1.2.3",
     "drizzle-kit": "0.31.11",
     "esbuild": "0.28.2",
     "fast-check": "4.11.0",
+    "lighthouse": "13.8.0",
     "miniflare": "5.20261208.1",
     "turbo": "2.11.14",
     "typescript": "7.0.2",
     "typescript-api": "npm:typescript@5.9.3",
     "vitest": "5.1.2",
-    "wrangler": "4.173.1",
-    "@playwright/test": "1.66.0",
-    "@simplewebauthn/browser": "14.2.0"
+    "wrangler": "4.173.1"
   },
   "type": "module",
   "license": "MIT"

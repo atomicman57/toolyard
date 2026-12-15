@@ -598,6 +598,8 @@ export class RegistryCoordinator {
           if (!stored) throw new Error("Journal writer conflict");
           return Response.json({ stored: true }, { headers });
         }
+        if (segments[0] === "health" && request.method === "GET")
+          return Response.json(await repo.catalog.healthAll(), { headers });
         if (segments[0] === "audit" && request.method === "GET") {
           const after = Number(
             new URL(request.url).searchParams.get("after") ?? "0",

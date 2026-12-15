@@ -23,7 +23,13 @@ interface Rule {
  * through /admin/servers.
  */
 export async function e2eSandbox(
-  options: { approvals?: boolean; audit?: boolean } = {},
+  options: {
+    approvals?: boolean;
+    audit?: boolean;
+    approvalTtlMs?: number;
+    origin?: string;
+    dashboard?: boolean;
+  } = {},
 ) {
   const sandbox = await registryHarness({ nativeLimiter: true, ...options });
   const clients: Client[] = [];

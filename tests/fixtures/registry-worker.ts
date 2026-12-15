@@ -9,6 +9,7 @@ export class TestRegistryCoordinator extends RegistryCoordinator {
   protected override runtime(): RegistryRuntime {
     const env = this.env as RegistryBindings & {
       DOWNSTREAM: { fetch: typeof fetch };
+      PUBLIC_ORIGIN?: string;
     };
     return {
       core,
@@ -24,7 +25,7 @@ export class TestRegistryCoordinator extends RegistryCoordinator {
           ),
       },
       egress: syntheticEgress(env.DOWNSTREAM),
-      publicOrigin: "https://gateway.test",
+      publicOrigin: env.PUBLIC_ORIGIN ?? "https://gateway.test",
     };
   }
 }
@@ -60,7 +61,9 @@ export class TestApprovalDO extends ApprovalDO {
             ["encrypt", "decrypt"],
           ),
       },
-      ttlMs: 1500,
+      ttlMs: Number(
+        (this.env as { APPROVAL_TTL_MS?: string }).APPROVAL_TTL_MS ?? 1500,
+      ),
       ...((this.env as { EVENTS?: Queue<GatewayEvent> }).EVENTS
         ? { events: (this.env as { EVENTS: Queue<GatewayEvent> }).EVENTS }
         : {}),
