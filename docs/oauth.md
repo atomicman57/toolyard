@@ -10,7 +10,7 @@ trade-offs: [ADR-0005](adr/0005-agent-oauth-and-owner-sign-in.md).
    who is asking and where access will be sent, and pick the agent.
 
 The client then has exactly that agent's tools. Access tokens last 15 minutes and
-refresh by themselves for 30 days, after which the client asks again.
+refresh by themselves for seven days, after which the client asks again.
 
 ## Before you press Allow
 
