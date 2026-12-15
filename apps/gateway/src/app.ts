@@ -36,6 +36,7 @@ import { createMcpHandler } from "agents/mcp/server";
 import { type Context, Hono } from "hono";
 import ipaddr from "ipaddr.js";
 import type { AgentOAuth, OAuthBindings } from "./agent-oauth";
+import { approvalRequest, requireApproval } from "./approvals";
 import { boundedBody } from "./body";
 import { connectServer } from "./credentials";
 import {
@@ -52,6 +53,7 @@ export interface RateLimiter {
 export interface GatewayBindings {
   DB: D1Database;
   REGISTRY?: DurableObjectNamespace;
+  APPROVALS?: DurableObjectNamespace;
   /** Clients, grants and token hashes; required once `oauth` is composed. */
   OAUTH_KV?: KVNamespace;
   /** Every request, before D1: bounds database reads per client network. */
@@ -76,6 +78,7 @@ export interface GatewayDependencies {
   readonly registry?: { readonly core: RegistryCore };
   /** OAuth 2.1 sign-in for agents, beside API keys. Without it only keys work. */
   readonly oauth?: AgentOAuth;
+  readonly approvals?: { readonly holdMs?: number };
   readonly authenticateAdmin?: (
     request: Request,
     env: GatewayBindings,
@@ -83,10 +86,11 @@ export interface GatewayDependencies {
 }
 interface RequestState {
   readonly agentId: string;
-  readonly rules: readonly PolicyRule[];
+  rules: readonly PolicyRule[];
   readonly repo: ReturnType<typeof repositories>;
   readonly request: Request;
   readonly registry: DurableObjectNamespace | undefined;
+  readonly approvals: DurableObjectNamespace | undefined;
 }
 /** Rate-limit bucket for the trusted Cloudflare client address. IPv6 clients
  * control a whole /64, so they share one bucket; IPv4 (and IPv4-mapped IPv6)
@@ -245,6 +249,7 @@ export function createGateway(dependencies: GatewayDependencies) {
       tool: Tool;
       exposed: string;
       fingerprint: string;
+      decision: "allow" | "approve";
       server: RegisteredServer;
     }> = [];
     for (const entry of catalog) {
@@ -258,16 +263,18 @@ export function createGateway(dependencies: GatewayDependencies) {
         continue;
       // Serve the exact text the admin approved, never the latest observation.
       const tool = publicTool(JSON.parse(entry.approvedDefinition) as Tool);
+      const decision = await dependencies.core.decide({
+        agentId,
+        workspaceId: dependencies.scope.workspaceId,
+        serverId: server.id,
+        serverSlug: server.slug,
+        toolName: tool.name,
+        risk: toolRisk(tool.annotations, entry.risk),
+        rules: current().rules,
+      });
       if (
-        (await dependencies.core.decide({
-          agentId,
-          workspaceId: dependencies.scope.workspaceId,
-          serverId: server.id,
-          serverSlug: server.slug,
-          toolName: tool.name,
-          risk: toolRisk(tool.annotations, entry.risk),
-          rules: current().rules,
-        })) !== "allow"
+        decision === "deny" ||
+        (decision === "approve" && !dependencies.approvals)
       )
         continue;
       const exposed = dependencies.core.exposedName(server.slug, tool.name);
@@ -276,7 +283,13 @@ export function createGateway(dependencies: GatewayDependencies) {
         result.some((item) => item.exposed === exposed)
       )
         throw new Error("Invalid catalog");
-      result.push({ tool, exposed, fingerprint: entry.fingerprint, server });
+      result.push({
+        tool,
+        exposed,
+        fingerprint: entry.fingerprint,
+        server,
+        decision,
+      });
     }
     if (result.length > 256) throw new Error("Catalog too large");
     return result.sort((a, b) =>
@@ -339,6 +352,47 @@ export function createGateway(dependencies: GatewayDependencies) {
                   "POST",
                 );
                 throw notFound();
+              }
+              if (entry.decision === "approve") {
+                const approvals = current().approvals;
+                if (!approvals) throw new Error("Approval unavailable");
+                const operation =
+                  request.params._meta?.["toolyard/operationId"] ?? "";
+                if (
+                  typeof operation !== "string" ||
+                  !/^[a-zA-Z0-9_-]{0,128}$/.test(operation)
+                )
+                  throw notFound();
+                const pending = await requireApproval(
+                  approvals,
+                  dependencies.scope.workspaceId,
+                  {
+                    agentId: current().agentId,
+                    serverId: entry.server.id,
+                    tool: entry.tool.name,
+                    fingerprint: entry.fingerprint,
+                    args: request.params.arguments ?? {},
+                    operationId: operation,
+                  },
+                  current().request.signal,
+                  dependencies.approvals?.holdMs,
+                );
+                if (pending) return pending;
+                // A hold may span a revocation or policy/catalog edit. Check all
+                // authorization again before spending the single-use decision.
+                const agent = await current().repo.agents.get(
+                  current().agentId,
+                );
+                if (!agent || agent.revokedAt !== null) throw notFound();
+                current().rules = await current().repo.profiles.forAgent(
+                  current().agentId,
+                );
+                const fresh = (await registryEntries()).find(
+                  (item) =>
+                    item.exposed === entry.exposed &&
+                    item.fingerprint === entry.fingerprint,
+                );
+                if (!fresh) throw notFound();
               }
               return remote.call(
                 entry.tool.name,
@@ -435,6 +489,25 @@ export function createGateway(dependencies: GatewayDependencies) {
     if (body && new TextEncoder().encode(body).length > MAX_ARGUMENT_BYTES)
       return context.json({ error: "body_too_large" }, 413);
     const path = new URL(context.req.url).pathname.slice("/admin".length);
+    if (path === "/approvals" || path.startsWith("/approvals/")) {
+      if (!dependencies.approvals || !context.env.APPROVALS)
+        return context.json({ error: "approval_unavailable" }, 503);
+      const route = path.slice("/approvals".length) || "/";
+      if (
+        (context.req.method === "GET" &&
+          (route === "/" || route === "/events")) ||
+        (context.req.method === "POST" &&
+          /^\/[a-f0-9]{64}\/(approved|denied)$/.test(route))
+      ) {
+        return approvalRequest(
+          context.env.APPROVALS,
+          scope.workspaceId,
+          route + new URL(context.req.url).search,
+          context.req.method === "POST" ? {} : undefined,
+        );
+      }
+      return context.json({ error: "not_found" }, 404);
+    }
     const [, agentId, resource, grantId] =
       /^\/agents\/([a-zA-Z0-9-]{1,64})\/(grants|revoke)(?:\/([a-zA-Z0-9_-]{1,128}))?$/.exec(
         path,
@@ -666,6 +739,7 @@ export function createGateway(dependencies: GatewayDependencies) {
         repo,
         request: context.req.raw,
         registry: context.env.REGISTRY,
+        approvals: context.env.APPROVALS,
       },
       () => handler(context.req.raw, context.env, context.executionCtx),
     );

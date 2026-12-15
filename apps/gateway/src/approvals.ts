@@ -1,0 +1,358 @@
+import type {
+  DurableObjectNamespace,
+  DurableObjectState,
+} from "@cloudflare/workers-types";
+import { argumentsHash, canonicalJson, sha256Hex } from "@toolyard/core";
+import { type Envelope, type Keyring, vault } from "@toolyard/vault";
+import { boundedBody } from "./body";
+
+export type ApprovalStatus =
+  "pending" | "approved" | "denied" | "expired" | "consumed";
+export interface ApprovalInput {
+  agentId: string;
+  serverId: string;
+  tool: string;
+  fingerprint: string;
+  args: Record<string, unknown>;
+  operationId: string;
+}
+interface ApprovalRecord extends Omit<ApprovalInput, "args"> {
+  id: string;
+  argsHash: string;
+  status: ApprovalStatus;
+  createdAt: number;
+  expiresAt: number;
+  decidedAt?: number;
+  sealed?: Envelope;
+}
+export interface ApprovalView extends Omit<ApprovalRecord, "sealed"> {
+  args?: Record<string, unknown>;
+}
+export interface ApprovalRuntime {
+  keyring: Keyring;
+  ttlMs?: number;
+}
+const RECORD = "approval:";
+const HEX = /^[a-f0-9]{64}$/;
+const identifier = (text: unknown) =>
+  typeof text === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(text);
+
+/** One workspace object, with atomic state transitions and a durable event trail.
+ * This object has no public route: the gateway authenticates agents and admins.
+ */
+export class ApprovalDO {
+  constructor(
+    protected readonly ctx: DurableObjectState,
+    protected readonly env: unknown,
+  ) {}
+  protected runtime(): ApprovalRuntime {
+    throw new Error("Approval composition required");
+  }
+  private workspace() {
+    const name = this.ctx.id.name;
+    if (!name || !identifier(name)) throw new Error("Named workspace required");
+    return name;
+  }
+  private aad(record: Pick<ApprovalRecord, "serverId" | "id">) {
+    return {
+      workspaceId: this.workspace(),
+      serverId: record.serverId,
+      field: `approval_${record.id}`,
+    };
+  }
+  private async transition(
+    id: string,
+    action: "read" | "approved" | "denied" | "consume",
+  ) {
+    return this.ctx.storage.transaction(async (tx) => {
+      const key = RECORD + id;
+      const record = await tx.get<ApprovalRecord>(key);
+      if (!record) return undefined;
+      const before = record.status;
+      if (
+        ["pending", "approved"].includes(before) &&
+        record.expiresAt <= Date.now()
+      )
+        record.status = "expired";
+      else if (
+        before === "pending" &&
+        (action === "approved" || action === "denied")
+      ) {
+        record.status = action;
+        record.decidedAt = Date.now();
+      } else if (before === "approved" && action === "consume")
+        record.status = "consumed";
+      if (before !== record.status) {
+        if (["denied", "expired", "consumed"].includes(record.status))
+          delete record.sealed;
+        await tx.put(key, record);
+        await tx.put(
+          `event:${Date.now().toString().padStart(16, "0")}:${crypto.randomUUID()}`,
+          {
+            approvalId: id,
+            agentId: record.agentId,
+            serverId: record.serverId,
+            tool: record.tool,
+            argsHash: record.argsHash,
+            status: record.status,
+            at: Date.now(),
+          },
+        );
+      }
+      // A claim returns a separate flag; a second caller must never mistake an
+      // already consumed record for its own successful claim.
+      return {
+        record,
+        claimed:
+          action === "consume" &&
+          before === "approved" &&
+          record.status === "consumed",
+      };
+    });
+  }
+  private async view(
+    record: ApprovalRecord,
+    includeArgs: boolean,
+  ): Promise<ApprovalView> {
+    const { sealed, ...view } = record;
+    if (includeArgs && sealed) {
+      const plaintext = await vault(this.runtime().keyring).open(
+        this.aad(record),
+        sealed,
+      );
+      return { ...view, args: JSON.parse(new TextDecoder().decode(plaintext)) };
+    }
+    return view;
+  }
+  async alarm(): Promise<void> {
+    // No full-table scan. Each scheduled expiry is indexed by its timestamp.
+    const due = await this.ctx.storage.list<string>({
+      prefix: "expiry:",
+      end: `expiry:${(Date.now() + 1).toString().padStart(16, "0")}`,
+      limit: 100,
+    });
+    for (const [key, id] of due) {
+      await this.transition(id, "read");
+      await this.ctx.storage.delete(key);
+    }
+    const next = await this.ctx.storage.list<string>({
+      prefix: "expiry:",
+      limit: 1,
+    });
+    const first = next.keys().next().value;
+    if (first)
+      await this.ctx.storage.setAlarm(
+        Math.max(Date.now() + 1, Number(first.split(":")[1])),
+      );
+  }
+  async fetch(request: Request): Promise<Response> {
+    try {
+      this.workspace();
+      const url = new URL(request.url);
+      if (url.pathname === "/request" && request.method === "POST") {
+        const input = JSON.parse(
+          await boundedBody(request, 70_000),
+        ) as ApprovalInput;
+        if (
+          !identifier(input.agentId) ||
+          !identifier(input.serverId) ||
+          typeof input.tool !== "string" ||
+          input.tool.length > 1024 ||
+          !HEX.test(input.fingerprint) ||
+          typeof input.operationId !== "string" ||
+          !/^[a-zA-Z0-9_-]{0,128}$/.test(input.operationId) ||
+          !input.args ||
+          typeof input.args !== "object" ||
+          Array.isArray(input.args)
+        )
+          return Response.json({ error: "invalid_approval" }, { status: 400 });
+        const argsHash = argumentsHash(input.args);
+        const id = sha256Hex(
+          canonicalJson([
+            input.agentId,
+            input.serverId,
+            input.tool,
+            input.fingerprint,
+            argsHash,
+            input.operationId,
+          ]),
+        );
+        const key = RECORD + id;
+        const createdAt = Date.now();
+        const record: ApprovalRecord = {
+          id,
+          agentId: input.agentId,
+          serverId: input.serverId,
+          tool: input.tool,
+          fingerprint: input.fingerprint,
+          operationId: input.operationId,
+          argsHash,
+          status: "pending",
+          createdAt,
+          expiresAt: createdAt + (this.runtime().ttlMs ?? 600_000),
+          sealed: await vault(this.runtime().keyring).seal(
+            this.aad({ id, serverId: input.serverId }),
+            new TextEncoder().encode(canonicalJson(input.args)),
+          ),
+        };
+        await this.ctx.storage.transaction(async (tx) => {
+          if (await tx.get(key)) return;
+          await tx.put(key, record);
+          await tx.put(
+            `expiry:${record.expiresAt.toString().padStart(16, "0")}:${id}`,
+            id,
+          );
+          await tx.put(
+            `event:${createdAt.toString().padStart(16, "0")}:${crypto.randomUUID()}`,
+            {
+              approvalId: id,
+              agentId: input.agentId,
+              serverId: input.serverId,
+              tool: input.tool,
+              argsHash,
+              status: "pending",
+              at: createdAt,
+            },
+          );
+          const alarm = await tx.getAlarm();
+          if (alarm === null || alarm > record.expiresAt)
+            await tx.setAlarm(record.expiresAt);
+        });
+        const current = await this.transition(id, "read");
+        if (!current) throw new Error("Missing approval");
+        return Response.json(await this.view(current.record, false));
+      }
+      if (url.pathname === "/" && request.method === "GET") {
+        const after = url.searchParams.get("after") ?? "";
+        if (after && !HEX.test(after))
+          return Response.json({ error: "invalid_cursor" }, { status: 400 });
+        const records = await this.ctx.storage.list<ApprovalRecord>({
+          prefix: RECORD,
+          ...(after ? { startAfter: RECORD + after } : {}),
+          limit: 100,
+        });
+        const views: ApprovalView[] = [];
+        for (const record of records.values()) {
+          const current = await this.transition(record.id, "read");
+          if (current) views.push(await this.view(current.record, true));
+        }
+        return Response.json({
+          approvals: views,
+          next: views.length === 100 ? views.at(-1)?.id : null,
+        });
+      }
+      if (url.pathname === "/events" && request.method === "GET") {
+        const after = url.searchParams.get("after");
+        if (after && !/^event:[0-9]{16}:[a-f0-9-]{36}$/.test(after))
+          return Response.json({ error: "invalid_cursor" }, { status: 400 });
+        const records = await this.ctx.storage.list({
+          prefix: "event:",
+          ...(after ? { startAfter: after } : {}),
+          limit: 100,
+        });
+        return Response.json({
+          events: [...records].map(([id, event]) => ({ id, event })),
+          next: records.size === 100 ? [...records.keys()].at(-1) : null,
+        });
+      }
+      const match = /^\/([a-f0-9]{64})(?:\/(approved|denied|consume))?$/.exec(
+        url.pathname,
+      );
+      if (!match) return Response.json({ error: "not_found" }, { status: 404 });
+      const id = match[1] as string;
+      const action = match[2];
+      if (
+        (!action && request.method !== "GET") ||
+        (action && request.method !== "POST")
+      )
+        return Response.json({ error: "method_not_allowed" }, { status: 405 });
+      const result = await this.transition(
+        id,
+        (action as "approved" | "denied" | "consume" | undefined) ?? "read",
+      );
+      if (!result)
+        return Response.json({ error: "not_found" }, { status: 404 });
+      const record = await this.view(result.record, false);
+      if (action === "consume")
+        return Response.json({ ...record, claimed: result.claimed });
+      if (
+        (action === "approved" || action === "denied") &&
+        result.record.status !== action
+      )
+        return Response.json(
+          { ...record, error: "decision_conflict" },
+          { status: 409 },
+        );
+      return Response.json(record);
+    } catch {
+      return Response.json({ error: "approval_unavailable" }, { status: 503 });
+    }
+  }
+}
+
+export async function approvalRequest(
+  namespace: DurableObjectNamespace,
+  workspace: string,
+  path: string,
+  body?: unknown,
+) {
+  const stub = namespace.get(namespace.idFromName(workspace));
+  const response = await stub.fetch(`https://approval.internal${path}`, {
+    method: body === undefined ? "GET" : "POST",
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  return new Response(response.body as unknown as BodyInit, {
+    status: response.status,
+    headers: Object.fromEntries(response.headers),
+  });
+}
+/** Pending results reveal only an opaque ID and state. They never echo arguments. */
+export async function requireApproval(
+  namespace: DurableObjectNamespace,
+  workspace: string,
+  input: ApprovalInput,
+  signal: AbortSignal,
+  holdMs = 25_000,
+) {
+  const read = async (path: string, body?: unknown) => {
+    const response = await approvalRequest(namespace, workspace, path, body);
+    if (!response.ok) throw new Error("Approval unavailable");
+    return (await response.json()) as ApprovalView & { claimed?: boolean };
+  };
+  let record = await read("/request", input);
+  const until = Date.now() + Math.max(0, Math.min(25_000, holdMs));
+  while (record.status === "pending" && Date.now() < until && !signal.aborted) {
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = setTimeout(done, Math.min(250, until - Date.now()));
+      signal.addEventListener("abort", done, { once: true });
+    });
+    if (!signal.aborted) record = await read(`/${record.id}`);
+  }
+  signal.throwIfAborted();
+  if (record.status === "approved") {
+    const claim = await read(`/${record.id}/consume`, {});
+    if (claim.claimed) return undefined;
+    record = claim;
+  }
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text" as const,
+        text: `Approval ${record.status}. ${record.status === "pending" ? "An owner must decide; retry the identical call after approval." : "This operation cannot execute."}`,
+      },
+    ],
+    structuredContent: {
+      approval: {
+        id: record.id,
+        status: record.status,
+        expiresAt: record.expiresAt,
+      },
+    },
+  };
+}
