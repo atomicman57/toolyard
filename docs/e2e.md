@@ -52,7 +52,14 @@ proves that capture is active.
   A redirect to a private address is refused before a second dial.
 - **Containment:** the gateway's own `fetch` is answered by the suite, which fails if
   anything asked for an address it doesn't serve.
-- **Production entry:** still 503 with `no-store`.
+- **Owner console:** the packaged OpenNext Worker runs beside the gateway with a
+  local service binding and built assets. A Playwright virtual passkey enrolls the
+  owner, who registers a server, reviews its tool, creates profiles/agents, generates
+  configuration and decides an SDK-requested approval. The SDK retry executes and
+  the owner sees the privacy-safe audit. Lighthouse checks local console accessibility.
+- **Production entry:** disabled by default; the exact Wrangler dry-run bundle is
+  exercised with each required binding/config item omitted, and with complete local
+  bindings for an SDK list. All refusal responses are 503 with `no-store`.
 
 Naming, fingerprints and policy are the real `@toolyard/core`. The egress adapter,
 admin verifier and KEK are fixtures, so the suite proves the gateway's composition,

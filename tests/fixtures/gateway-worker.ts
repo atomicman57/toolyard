@@ -15,6 +15,7 @@ import { OWNER_TOKEN_HASH } from "./owner";
 interface Bindings extends GatewayBindings {
   LIMITER_MODE?: string;
   AUDIT?: string;
+  PUBLIC_ORIGIN?: string;
   DOWNSTREAM: { fetch: typeof fetch };
 }
 let application: ReturnType<typeof createGateway> | undefined;
@@ -38,7 +39,7 @@ export default {
         scope: workspaceScope("workspace-a"),
         audit: env.AUDIT === "on",
         ownerRoutes: ownerPasskeys(
-          "https://gateway.test",
+          env.PUBLIC_ORIGIN ?? "https://gateway.test",
           ownerCredential(OWNER_TOKEN_HASH),
           "workspace-a",
         ),
@@ -49,14 +50,19 @@ export default {
         ...(env.OAUTH_KV
           ? {
               oauth: agentOAuth({
-                issuer: "https://gateway.test",
+                issuer: env.PUBLIC_ORIGIN ?? "https://gateway.test",
                 workspaceId: "workspace-a",
                 owner: ownerCredential(OWNER_TOKEN_HASH),
               }),
             }
           : {}),
         authenticateAdmin: async (request) =>
-          request.headers.get("x-test-admin") === "approved"
+          request.headers.get("x-test-admin") === "approved" ||
+          (await ownerCredential(OWNER_TOKEN_HASH).verify(
+            /^Bearer (\S+)$/i.exec(
+              request.headers.get("Authorization") ?? "",
+            )?.[1],
+          ))
             ? workspaceScope("workspace-a")
             : undefined,
         core,

@@ -39,6 +39,10 @@ jobs:
           pnpm db:generate && git diff --exit-code
           test -z "$(git ls-files --others --exclude-standard packages/db/migrations)"
       - run: pnpm check
+      - name: Build dashboard Worker locally
+        run: pnpm --filter @toolyard/dashboard build:worker
+      - name: Validate dashboard Worker packaging (no deployment)
+        run: pnpm exec wrangler deploy --dry-run --config apps/dashboard/wrangler.jsonc
       - name: Validate fail-closed production bundle (no deployment)
         run: pnpm exec wrangler deploy --dry-run --config apps/gateway/wrangler.jsonc
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

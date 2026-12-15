@@ -37,6 +37,9 @@ export async function registryHarness(
     nativeLimiter?: boolean;
     approvals?: boolean;
     audit?: boolean;
+    approvalTtlMs?: number;
+    origin?: string;
+    dashboard?: boolean;
   } = {},
 ) {
   const { grantDefaultAgent = false, nativeLimiter = false } = options;
@@ -84,7 +87,7 @@ export async function registryHarness(
       merged.delete("Origin");
       merged.set("x-test-origin", origin);
     }
-    return worker.fetch(`${GATEWAY_ORIGIN}${path}`, {
+    return worker.fetch(`${options.origin ?? GATEWAY_ORIGIN}${path}`, {
       method: init.method ?? "GET",
       headers: Object.fromEntries(merged),
       redirect: "manual",
@@ -144,6 +147,68 @@ export async function registryHarness(
     exportName: "TestRegistryCoordinator",
   };
   const DOWNSTREAM = { type: "worker" as const, worker: "fake" };
+  const extraWorkers = [];
+  if (options.dashboard) {
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const { join, resolve } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const directory = await mkdtemp(
+      join(tmpdir(), "toolyard-dashboard-bundle-"),
+    );
+    let contents = "";
+    try {
+      await promisify(execFile)(
+        resolve("node_modules/.bin/wrangler"),
+        [
+          "deploy",
+          "--dry-run",
+          "--config",
+          resolve("apps/dashboard/wrangler.jsonc"),
+          "--outdir",
+          directory,
+        ],
+        { env: { ...process.env, WRANGLER_SEND_METRICS: "false" } },
+      );
+      contents = await readFile(join(directory, "worker.js"), "utf8");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+    extraWorkers.push({
+      config: {
+        name: "dashboard",
+        compatibilityDate: "2026-12-01",
+        compatibilityFlags: ["nodejs_compat"],
+        assets: {
+          directory: resolve("apps/dashboard/.open-next/assets"),
+          hasUserWorker: true,
+        },
+        manifest: {
+          mainModule: "worker.js",
+          modules: {
+            "dashboard.js": { type: "esm" as const, contents },
+            "worker.js": {
+              type: "esm" as const,
+              contents: `import worker from "./dashboard.js"; export {DOQueueHandler,DOShardedTagCache,BucketCachePurge} from "./dashboard.js"; export default {async fetch(incoming,env,ctx){if(new URL(incoming.url).pathname.startsWith("/_next/static/"))return env.ASSETS.fetch(incoming);const url=new URL(incoming.url);const request=new Request(new URL(url.pathname+url.search,env.PUBLIC_ORIGIN),incoming);request.headers.set("Host",new URL(env.PUBLIC_ORIGIN).host);request.headers.set("X-Forwarded-Host",new URL(env.PUBLIC_ORIGIN).host);request.headers.set("X-Forwarded-Proto","https");const origin=request.headers.get("x-test-origin");if(origin!==null){request.headers.delete("x-test-origin");request.headers.set("Origin",origin);}return worker.fetch(request,env,ctx);}};`,
+            },
+          },
+        },
+        env: {
+          GATEWAY: { type: "worker" as const, worker: "isolate-a" },
+          ASSETS: { type: "assets" as const },
+          PUBLIC_ORIGIN: {
+            type: "text" as const,
+            value: options.origin ?? GATEWAY_ORIGIN,
+          },
+          GATEWAY_ADMIN_TOKEN: {
+            type: "text" as const,
+            value: `tyo_${"o".repeat(43)}`,
+          },
+        },
+      },
+    });
+  }
   const logs: string[] = [];
   /** The public internet, as far as the gateway's own fetch can see. Anything that
    * isn't served here is refused and recorded, so no test can leave the machine.
@@ -155,6 +220,7 @@ export async function registryHarness(
       logs.push(JSON.stringify(entry));
     },
     workers: [
+      ...extraWorkers,
       ...["a", "b", ...(nativeLimiter ? ["limited"] : [])].map((id) => ({
         config: {
           name: `isolate-${id}`,
@@ -163,6 +229,10 @@ export async function registryHarness(
           manifest: gateway,
           env: {
             DB,
+            PUBLIC_ORIGIN: {
+              type: "text" as const,
+              value: options.origin ?? GATEWAY_ORIGIN,
+            },
             ...(options.audit
               ? {
                   EVENTS: { type: "queue" as const, name: "test-events" },
@@ -253,6 +323,14 @@ export async function registryHarness(
           },
           env: {
             DB,
+            PUBLIC_ORIGIN: {
+              type: "text" as const,
+              value: options.origin ?? GATEWAY_ORIGIN,
+            },
+            APPROVAL_TTL_MS: {
+              type: "text",
+              value: String(options.approvalTtlMs ?? 1500),
+            },
             DOWNSTREAM,
             REGISTRY,
             CONNECTORS: {

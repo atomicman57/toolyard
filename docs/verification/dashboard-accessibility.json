@@ -1,0 +1,7 @@
+{
+  "metric": "accessibility",
+  "score": 1,
+  "threshold": 0.9,
+  "engine": "Lighthouse 13.8.0",
+  "page": "local authenticated audit console"
+}
