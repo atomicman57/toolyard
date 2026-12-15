@@ -2,6 +2,8 @@
 
 ## 0.1.0 — release candidate (unreleased)
 
+- Pin the transitive Terser source-map disclosure fix while keeping Wrangler at
+  the required 4.173.1.
 - Strict TypeScript MCP gateway on Workers with scoped D1 repositories, encrypted
   credential envelopes and deterministic names, fingerprints, risk and policy.
 - Registry sync, approved definition diffs/quarantine, change notifications, health
