@@ -143,3 +143,30 @@ token stored only as a hash. The session cookie it sets is honoured by the conse
 pages alone, never by `/admin` or `/mcp`. Consent handles work once, in the browser
 that opened them; forms need the gateway's own `Origin`; pages run no scripts and
 refuse framing. An agent's token is never sent to a downstream server.
+
+Refresh tokens rotate on every use and expire **seven days from consent**, without
+sliding renewal. Reuse revokes the grant: the gateway keeps a hash of every refresh
+token it issues, and one that it issued but that no longer works ends the whole grant,
+access tokens included. The previous token still works until its successor is first
+used, so a lost response isn't a lockout. A thief who replays it in that window
+displaces the client's token, and the client's next refresh then revokes both.
+Detection reads Workers KV, so a replay from another location can go unseen for up to
+about a minute; the seven-day lifetime bounds what that can cost. Revoke the agent at
+once if you suspect a leak: that takes effect on the next request.
+
+The pinned adapter's 1 MiB response cap applies to the entire body, including long
+SSE streams; reconnect/refetch when the stream ends. `startTls` hostname support is
+unverified on the deployed runtime: the live checks must pass before enabling real
+traffic, and after runtime changes; local tests alone do not authorize enabling it.
+
+Agents choose their own operation IDs, so undecided approvals are capped: 16 per agent
+and 256 per workspace (`LIMITS`). Past that the agent gets a clear error and nothing is
+stored; retrying an existing request still works. Authorization is checked again after
+the hold and **before** an approval is spent, so a revoked agent or a changed policy
+leaves it unspent. The owner's list carries decrypted arguments and is always
+`Cache-Control: no-store`.
+
+An approval expires after ten minutes. Its record, its events and any undelivered
+notification are deleted seven days after that. An identical call made later starts a
+new request that needs a new decision; it can never reuse the old one. Export anything
+you need to keep for longer.
