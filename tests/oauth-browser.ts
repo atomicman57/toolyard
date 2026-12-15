@@ -6,6 +6,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { expect } from "vitest";
 import { OWNER_TOKEN } from "./fixtures/owner";
+import { decodeFieldAttribute } from "./html-attribute";
 import { GATEWAY_ORIGIN, type registryHarness } from "./registry-harness";
 
 type Sandbox = Awaited<ReturnType<typeof registryHarness>>;
@@ -52,9 +53,9 @@ export function ownerBrowser(sandbox: Sandbox) {
       body: new URLSearchParams(fields).toString(),
     });
   const field = (page: string, name: string) =>
-    (new RegExp(`name="${name}" value="([^"]*)"`).exec(page)?.[1] ?? "")
-      .replaceAll("&amp;", "&")
-      .replaceAll("&quot;", '"');
+    decodeFieldAttribute(
+      new RegExp(`name="${name}" value="([^"]*)"`).exec(page)?.[1] ?? "",
+    );
   return {
     cookies,
     visit,
