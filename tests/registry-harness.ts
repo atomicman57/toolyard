@@ -170,6 +170,11 @@ export async function registryHarness(
                 }
               : {}),
             REGISTRY,
+            CONNECTORS: {
+              type: "durable-object" as const,
+              worker: "coordinator",
+              exportName: "ConnectorHub",
+            },
             ...(options.approvals
               ? {
                   APPROVALS: {
@@ -239,6 +244,7 @@ export async function registryHarness(
               }
             : {}),
           exports: {
+            ConnectorHub: { type: "durable-object", storage: "sqlite" },
             TestApprovalDO: { type: "durable-object", storage: "sqlite" },
             TestRegistryCoordinator: {
               type: "durable-object",
@@ -249,6 +255,11 @@ export async function registryHarness(
             DB,
             DOWNSTREAM,
             REGISTRY,
+            CONNECTORS: {
+              type: "durable-object" as const,
+              worker: "coordinator",
+              exportName: "ConnectorHub",
+            },
             ...(options.audit
               ? { EVENTS: { type: "queue" as const, name: "test-events" } }
               : {}),

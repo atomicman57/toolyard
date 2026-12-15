@@ -83,3 +83,5 @@ export default {
     }
   },
 };
+
+export { ConnectorHub } from "./connectors";

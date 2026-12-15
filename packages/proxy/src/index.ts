@@ -77,10 +77,6 @@ export async function withDownstream<T>(
   }
   const requestFetch = guardedFetch(options.egress);
   let unauthorized = false;
-  const client = new Client(
-    { name: "toolyard-proxy", version: "0.0.0" },
-    { versionNegotiation: { mode: "auto" } },
-  );
   const transport = new StreamableHTTPClientTransport(url, {
     requestInit: {
       redirect: "manual",
@@ -121,12 +117,33 @@ export async function withDownstream<T>(
       });
     },
   });
+  return withClientTransport(
+    transport,
+    options.signal,
+    operation,
+    () => unauthorized,
+  );
+}
+
+/** Shared official-SDK validation and limits for either downstream transport. */
+export async function withClientTransport<T>(
+  transport: Parameters<Client["connect"]>[0],
+  signal: AbortSignal,
+  operation: (remote: WatchableDownstream) => Promise<T>,
+  unauthorized: () => boolean = () => false,
+): Promise<T> {
+  const client = new Client(
+    { name: "toolyard-proxy", version: "0.0.0" },
+    { versionNegotiation: { mode: "auto" } },
+  );
   async function safe<R>(operation: () => Promise<R>): Promise<R> {
     try {
       return await operation();
     } catch (error) {
       if (error instanceof DownstreamError) throw error;
-      throw new DownstreamError(unauthorized ? "unauthorized" : "unavailable");
+      throw new DownstreamError(
+        unauthorized() ? "unauthorized" : "unavailable",
+      );
     }
   }
   try {
@@ -139,15 +156,12 @@ export async function withDownstream<T>(
         );
         const modern = client.getProtocolEra() === "modern";
         const subscription = modern
-          ? await client.listen(
-              { toolsListChanged: true },
-              { signal: options.signal },
-            )
+          ? await client.listen({ toolsListChanged: true }, { signal: signal })
           : undefined;
         try {
-          if (!options.signal.aborted)
+          if (!signal.aborted)
             await new Promise<void>((resolve) =>
-              options.signal.addEventListener("abort", () => resolve(), {
+              signal.addEventListener("abort", () => resolve(), {
                 once: true,
               }),
             );

@@ -371,3 +371,20 @@ export const auditEvents = sqliteTable(
     check("audit_positive_sequence", sql`${t.sequence} > 0`),
   ],
 );
+
+export const devices = sqliteTable(
+  "devices",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id),
+    id: text("id").notNull(),
+    name: text("name").notNull(),
+    tokenHash: text("token_hash").notNull(),
+    revokedAt: integer("revoked_at"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.id] }),
+    check("device_hash", sql`length(${t.tokenHash}) = 64`),
+  ],
+);

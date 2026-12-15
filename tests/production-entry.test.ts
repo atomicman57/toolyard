@@ -26,6 +26,7 @@ const missing = [
   "DB",
   "REGISTRY",
   "APPROVALS",
+  "CONNECTORS",
   "OAUTH_KV",
   "EVENTS",
   "TOOL_LIMITER",
@@ -87,6 +88,11 @@ beforeAll(async () => {
       worker: "enabled",
       exportName: "ApprovalDO",
     },
+    CONNECTORS: {
+      type: "durable-object" as const,
+      worker: "enabled",
+      exportName: "ConnectorHub",
+    },
     OAUTH_KV: { type: "kv" as const, id: "production-oauth" },
     EVENTS: { type: "queue" as const, name: "production-events" },
     ...Object.fromEntries(
@@ -124,6 +130,10 @@ beforeAll(async () => {
       ...(name === "enabled"
         ? {
             exports: {
+              ConnectorHub: {
+                type: "durable-object" as const,
+                storage: "sqlite" as const,
+              },
               RegistryCoordinator: {
                 type: "durable-object" as const,
                 storage: "sqlite" as const,
@@ -181,6 +191,7 @@ it("checks the real Wrangler dry-run bundle and its binding output", () => {
     "DB",
     "REGISTRY",
     "APPROVALS",
+    "CONNECTORS",
     "OAUTH_KV",
     "EVENTS",
     "TOOL_LIMITER",

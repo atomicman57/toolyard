@@ -1,3 +1,4 @@
+import type { DurableObjectNamespace } from "@cloudflare/workers-types";
 import type { repositories, Secret, Server } from "@toolyard/db";
 import {
   type DownstreamCredential,
@@ -7,6 +8,7 @@ import {
   withDownstream,
 } from "@toolyard/proxy";
 import { type Keyring, vault } from "@toolyard/vault";
+import { withConnector } from "./connectors";
 
 type ScopedRepositories = ReturnType<typeof repositories>;
 const HEADER_FIELD = "header:";
@@ -76,6 +78,7 @@ export function credentialStatus(
 }
 
 export interface ConnectionOptions {
+  readonly connectors?: DurableObjectNamespace;
   readonly repo: ScopedRepositories;
   readonly workspaceId: string;
   readonly keyring: Keyring;
@@ -110,6 +113,24 @@ export async function connectServer<T>(
   operation: (connection: Connection) => Promise<T>,
 ): Promise<T> {
   const { repo, workspaceId, keyring, egress, signal } = options;
+  const selected = await repo.servers.get(serverId);
+  if (selected?.transport === "connector") {
+    if (!selected.enabled || !selected.connectorId || !options.connectors)
+      throw new Error("Connector unavailable");
+    return withConnector(
+      options.connectors,
+      workspaceId,
+      selected.connectorId,
+      serverId,
+      signal,
+      (remote) =>
+        operation({
+          remote,
+          server: selected,
+          version: JSON.stringify([selected.id, selected.connectorId]),
+        }),
+    );
+  }
   async function load() {
     const { server, secrets } = await repo.secrets.snapshot(serverId);
     if (!server?.enabled || server.transport !== "http" || !server.url)

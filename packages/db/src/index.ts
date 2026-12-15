@@ -1,4 +1,5 @@
 import { auditRepositories } from "./audit";
+import { deviceRepositories } from "./devices";
 
 import { profileRepositories } from "./profiles";
 
@@ -183,6 +184,7 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
   }
   return {
     audit: auditRepositories(binding, scope.workspaceId),
+    devices: deviceRepositories(binding, scope.workspaceId),
     ownerSessions: {
       /** Stores a session and drops the workspace's expired ones. */
       create: (

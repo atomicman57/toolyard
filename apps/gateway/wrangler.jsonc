@@ -2,17 +2,24 @@
   "name": "toolyard-gateway",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
-  // AsyncLocalStorage is the only Node API the bundle imports (Agents request
-  // context). nodejs_als exposes just that, not the whole nodejs_compat surface.
   "compatibility_flags": ["nodejs_als", "global_fetch_strictly_public"],
-  // No public *.workers.dev route and no per-version preview URLs: the gateway is
-  // reachable only through routes the deployment owner configures explicitly.
-  "vars": { "GATEWAY_ENABLED": "false", "EGRESS_VERIFIED": "false" },
+  "vars": {
+    "GATEWAY_ENABLED": "false",
+    "EGRESS_VERIFIED": "false"
+  },
   "kv_namespaces": [
-    { "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }
+    {
+      "binding": "OAUTH_KV",
+      "id": "00000000000000000000000000000000"
+    }
   ],
   "queues": {
-    "producers": [{ "binding": "EVENTS", "queue": "toolyard-events" }],
+    "producers": [
+      {
+        "binding": "EVENTS",
+        "queue": "toolyard-events"
+      }
+    ],
     "consumers": [
       {
         "queue": "toolyard-events",
@@ -29,43 +36,54 @@
     {
       "binding": "DB",
       "database_name": "toolyard",
-      // Placeholder. The owner's private deployment supplies its own database ID;
-      // the public repository never names a real account resource.
       "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "../../packages/db/migrations"
     }
   ],
-  // Keep every period equal to RATE_LIMIT_PERIOD_SECONDS (app.ts), which is
-  // returned as Retry-After. Keys are workspace-scoped; client keys use the
-  // address for IPv4 and the /64 network for IPv6.
   "ratelimits": [
     {
       "name": "TOOL_LIMITER",
       "namespace_id": "1004",
-      "simple": { "limit": 60, "period": 60 }
+      "simple": {
+        "limit": 60,
+        "period": 60
+      }
     },
     {
-      // All requests, before any D1 read: bounds database load per client.
       "name": "CLIENT_LIMITER",
       "namespace_id": "1001",
-      "simple": { "limit": 600, "period": 60 }
+      "simple": {
+        "limit": 600,
+        "period": 60
+      }
     },
     {
-      // Strict: missing, malformed or rejected credentials per client.
       "name": "AUTH_LIMITER",
       "namespace_id": "1002",
-      "simple": { "limit": 10, "period": 60 }
+      "simple": {
+        "limit": 10,
+        "period": 60
+      }
     },
     {
-      // Looser: authenticated requests per agent.
       "name": "AGENT_LIMITER",
       "namespace_id": "1003",
-      "simple": { "limit": 300, "period": 60 }
+      "simple": {
+        "limit": 300,
+        "period": 60
+      }
     }
   ],
   "durable_objects": {
     "bindings": [
-      { "name": "APPROVALS", "class_name": "ApprovalDO" },
+      {
+        "name": "CONNECTORS",
+        "class_name": "ConnectorHub"
+      },
+      {
+        "name": "APPROVALS",
+        "class_name": "ApprovalDO"
+      },
       {
         "name": "REGISTRY",
         "class_name": "RegistryCoordinator"
@@ -77,7 +95,14 @@
       "tag": "registry-v1",
       "new_sqlite_classes": ["RegistryCoordinator"]
     },
-    { "tag": "approvals-v1", "new_sqlite_classes": ["ApprovalDO"] }
+    {
+      "tag": "approvals-v1",
+      "new_sqlite_classes": ["ApprovalDO"]
+    },
+    {
+      "tag": "connector-v1",
+      "new_sqlite_classes": ["ConnectorHub"]
+    }
   ],
   "triggers": {
     "crons": ["*/5 * * * *"]

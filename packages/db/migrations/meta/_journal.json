@@ -71,6 +71,13 @@
       "when": 1797347408091,
       "tag": "0009_melted_randall_flagg",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797348264161,
+      "tag": "0010_shocking_fallen_one",
+      "breakpoints": true
     }
   ]
 }
