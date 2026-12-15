@@ -36,6 +36,7 @@ export default {
       application = createGateway({
         scope: workspaceScope("workspace-a"),
         audit: env.AUDIT === "on",
+        toolLimits: true,
         ...(env.APPROVALS ? { approvals: { holdMs: 0 } } : {}),
         // Registry mode wherever the suite binds the coordinator.
         ...(env.REGISTRY ? { registry: { core } } : {}),
@@ -77,7 +78,11 @@ export default {
       (request.headers.get("x-test-limited") ?? "").split(","),
     );
     const limiter = (
-      name: "CLIENT_LIMITER" | "AUTH_LIMITER" | "AGENT_LIMITER",
+      name:
+        | "CLIENT_LIMITER"
+        | "AUTH_LIMITER"
+        | "AGENT_LIMITER"
+        | "TOOL_LIMITER",
     ) => {
       if (env.LIMITER_MODE === "native") return env[name];
       if (request.headers.get("x-test-missing-limiter") === name)
@@ -119,6 +124,7 @@ export default {
         CLIENT_LIMITER: limiter("CLIENT_LIMITER"),
         AUTH_LIMITER: limiter("AUTH_LIMITER"),
         AGENT_LIMITER: limiter("AGENT_LIMITER"),
+        TOOL_LIMITER: limiter("TOOL_LIMITER"),
       },
       context,
     );

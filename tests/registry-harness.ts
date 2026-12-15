@@ -194,6 +194,11 @@ export async function registryHarness(
                     namespace: "e2e-auth",
                     simple: { limit: 10, period: 60 as const },
                   },
+                  TOOL_LIMITER: {
+                    type: "rate-limit" as const,
+                    namespace: "e2e-tool",
+                    simple: { limit: 10, period: 60 as const },
+                  },
                   AGENT_LIMITER: {
                     type: "rate-limit" as const,
                     namespace: "e2e-agent",
