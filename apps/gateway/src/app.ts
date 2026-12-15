@@ -38,6 +38,11 @@ import ipaddr from "ipaddr.js";
 import type { AgentOAuth, OAuthBindings } from "./agent-oauth";
 import { boundedBody } from "./body";
 import { connectServer } from "./credentials";
+import {
+  CALLBACK_PATH,
+  CLIENT_METADATA_PATH,
+  clientDocument,
+} from "./downstream-oauth";
 import { registryRequest } from "./registry";
 
 export interface RateLimiter {
@@ -157,6 +162,22 @@ export function createGateway(dependencies: GatewayDependencies) {
         keyring: dependencies.keyring,
         egress: dependencies.egress,
         signal: AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]),
+        refresh: async (serverId, seen) => {
+          const namespace = current().registry;
+          if (!registry || !namespace) return false;
+          const response = await registryRequest(
+            namespace,
+            dependencies.scope.workspaceId,
+            `/servers/${encodeURIComponent(serverId)}/oauth/refresh`,
+            "POST",
+            JSON.stringify({ seen }),
+          );
+          return (
+            response.ok &&
+            ((await response.json()) as { refreshed?: unknown }).refreshed ===
+              true
+          );
+        },
       },
       (connection) =>
         operation(
@@ -483,6 +504,33 @@ export function createGateway(dependencies: GatewayDependencies) {
         !(await context.env.AUTH_LIMITER.limit({ key: admitted })).success
         ? limited(context)
         : response;
+    });
+    app.get(CLIENT_METADATA_PATH, async (context) => {
+      const admitted = await admit(context);
+      return typeof admitted === "string"
+        ? context.json(clientDocument(oauth.issuer), 200, {
+            "Cache-Control": "public, max-age=3600",
+          })
+        : admitted;
+    });
+    app.get(CALLBACK_PATH, async (context) => {
+      const admitted = await admit(context);
+      if (typeof admitted !== "string") return admitted;
+      const namespace = context.env.REGISTRY;
+      if (!registry || !namespace)
+        return context.json({ error: "registry_unavailable" }, 503);
+      return oauth.connected(
+        context.req.raw,
+        repositories(context.env.DB, dependencies.scope),
+        (body) =>
+          registryRequest(
+            namespace,
+            dependencies.scope.workspaceId,
+            CALLBACK_PATH,
+            "POST",
+            body,
+          ),
+      );
     });
     for (const path of [
       "/.well-known/oauth-authorization-server",

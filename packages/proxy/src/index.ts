@@ -4,6 +4,16 @@ export type { EgressConnect, EgressSocket, PinnedEgress } from "./egress";
 export { guardedFetch, outboundUrl } from "./egress";
 export { HttpFramingError } from "./http1";
 export {
+  type BeginResult,
+  beginAuthorization,
+  clientMetadata,
+  DownstreamOAuthError,
+  type DownstreamTokens,
+  finishAuthorization,
+  type OAuthRegistration,
+  refreshTokens,
+} from "./oauth";
+export {
   createPinnedEgress,
   type PinnedEgressOptions,
   RESOLVER_URL,
@@ -21,7 +31,10 @@ import {
 
 export type { CallToolResult, Tool } from "@modelcontextprotocol/client";
 export class DownstreamError extends Error {
-  constructor(readonly code: "unavailable" | "invalid_catalog") {
+  constructor(
+    /** `unauthorized` means the server answered 401, so it did nothing. */
+    readonly code: "unavailable" | "unauthorized" | "invalid_catalog",
+  ) {
     super(`Downstream ${code}`);
     this.name = "DownstreamError";
   }
@@ -59,6 +72,7 @@ export async function withDownstream<T>(
     throw new DownstreamError("unavailable");
   }
   const requestFetch = guardedFetch(options.egress);
+  let unauthorized = false;
   const client = new Client(
     { name: "toolyard-proxy", version: "0.0.0" },
     { versionNegotiation: { mode: "auto" } },
@@ -76,6 +90,7 @@ export async function withDownstream<T>(
         ...init,
         redirect: "manual",
       });
+      if (response.status === 401) unauthorized = true;
       if (response.status >= 300 && response.status < 400)
         throw new DownstreamError("unavailable");
       if (!response.body) return response;
@@ -107,7 +122,7 @@ export async function withDownstream<T>(
       return await operation();
     } catch (error) {
       if (error instanceof DownstreamError) throw error;
-      throw new DownstreamError("unavailable");
+      throw new DownstreamError(unauthorized ? "unauthorized" : "unavailable");
     }
   }
   try {

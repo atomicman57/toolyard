@@ -7,6 +7,7 @@ import {
 import type { KVNamespace } from "@cloudflare/workers-types";
 import type { repositories } from "@toolyard/db";
 import { boundedBody } from "./body";
+import { CALLBACK_PATH } from "./downstream-oauth";
 import { type Owner, ownerSessions } from "./owner";
 import { consentPage, messagePage, PAGE_HEADERS, signInPage } from "./pages";
 
@@ -44,6 +45,16 @@ const page = (
 const refused = (title: string, message: string, status = 400) =>
   page(messagePage(title, message), status);
 
+/** Fixed text for each outcome: nothing the other server sent is shown. */
+const CONNECT_FAILURES: Readonly<Record<string, string>> = {
+  unknown: "This link was already used, or is older than 10 minutes.",
+  refused: "The server's sign-in page did not grant access.",
+  moved: "The server's address changed while you were signing in.",
+  issuer_mismatch:
+    "The answer came from a different authorization server than the one you started with. Nothing was sent to either.",
+  grant_rejected: "The authorization server rejected the sign-in.",
+};
+
 /** OAuth 2.1 for agents: the gateway is both the authorization server and the
  * protected resource. Protocol endpoints belong to workers-oauth-provider; this
  * module owns who may consent, what a grant means, and what a token is worth.
@@ -73,7 +84,8 @@ export function agentOAuth(options: AgentOAuthOptions) {
   function destination(next: string | null): string | undefined {
     if (!next?.startsWith("/")) return undefined;
     const url = new URL(next, issuer);
-    return url.origin === issuer && url.pathname === "/authorize"
+    return url.origin === issuer &&
+      (url.pathname === "/authorize" || url.pathname === CALLBACK_PATH)
       ? `${url.pathname}${url.search}`
       : undefined;
   }
@@ -164,6 +176,7 @@ export function agentOAuth(options: AgentOAuthOptions) {
   }
 
   return {
+    issuer,
     /** Sent with every 401 and 403, so a client can find its way to consent. */
     challenge: (error?: "invalid_token" | "insufficient_scope") =>
       `Bearer realm="toolyard"${error ? `, error="${error}"` : ""}, resource_metadata="${metadataUrl}", scope="${TOOLS_SCOPE}"`,
@@ -221,6 +234,43 @@ export function agentOAuth(options: AgentOAuthOptions) {
           return refused("Request not valid", error.description);
         throw error;
       }
+    },
+
+    /** Where a downstream server's authorization server returns the owner. Needs the
+     * owner's session as well as the state, so a leaked callback URL is useless.
+     */
+    async connected(
+      request: Request,
+      repo: ScopedRepositories,
+      finish: (body: string) => Promise<Response>,
+    ): Promise<Response> {
+      const url = new URL(request.url);
+      if (!(await ownerSessions(owner, repo).active(request)))
+        return page(signInPage(`${url.pathname}${url.search}`, false), 401);
+      const response = await finish(
+        JSON.stringify(
+          Object.fromEntries(
+            ["state", "code", "iss"].flatMap((name) => {
+              const value = url.searchParams.get(name);
+              return value === null ? [] : [[name, value]];
+            }),
+          ),
+        ),
+      );
+      if (response.ok)
+        return page(
+          messagePage(
+            "Server connected",
+            "Toolyard can now use this server. Sync it to review its tools.",
+          ),
+        );
+      const { outcome } = (await response.json()) as { outcome?: string };
+      return refused(
+        "Server not connected",
+        (outcome && CONNECT_FAILURES[outcome]) ??
+          "Something went wrong. Start connecting again.",
+        response.status,
+      );
     },
 
     async signIn(request: Request, repo: ScopedRepositories) {

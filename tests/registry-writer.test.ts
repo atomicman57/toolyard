@@ -27,7 +27,7 @@ async function sources(directory: string): Promise<string[]> {
  */
 it("keeps the registry coordinator the sole writer of servers, catalogs, agents and profiles", async () => {
   const writes =
-    /\.(?:catalog\.(?:sync|approve|setRisk|failure)|servers\.(?:create|update|setEnabled|remove)|secrets\.(?:put|replace|remove|rewrap)|agents\.(?:create|revoke|rotate|purgeRevoked)|profiles\.(?:create|remove|addRule|removeRule|assign))\s*\(/;
+    /\.(?:catalog\.(?:sync|approve|setRisk|failure)|servers\.(?:create|update|setEnabled|remove)|secrets\.(?:put|replace|remove|rewrap)|oauth\.(?:connect|refresh|remove)|agents\.(?:create|revoke|rotate|purgeRevoked)|profiles\.(?:create|remove|addRule|removeRule|assign))\s*\(/;
   const offenders: string[] = [];
   for (const base of ["apps", "packages"])
     for (const file of await sources(join(root, base))) {
@@ -36,7 +36,9 @@ it("keeps the registry coordinator the sole writer of servers, catalogs, agents 
         name.startsWith("packages/db/") ||
         name === "apps/gateway/src/registry.ts" ||
         // Agent and profile routes run only inside the coordinator's queue.
-        name === "apps/gateway/src/agents.ts"
+        name === "apps/gateway/src/agents.ts" ||
+        // Owned by the coordinator, which is the only place it is constructed.
+        name === "apps/gateway/src/downstream-oauth.ts"
       )
         continue;
       if (writes.test(await readFile(file, "utf8"))) offenders.push(name);

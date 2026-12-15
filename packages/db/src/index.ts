@@ -3,6 +3,10 @@ import { profileRepositories } from "./profiles";
 export type { StoredRule } from "./profiles";
 export { InvalidMembershipError, LIMITS } from "./profiles";
 
+import { oauthRepositories } from "./oauth";
+
+export type { OAuthConnection } from "./oauth";
+
 import { registryRepositories } from "./registry";
 
 export type {
@@ -20,6 +24,7 @@ import {
   agentKeyEvents,
   agentProfiles,
   agents,
+  oauthConnections,
   ownerSessions,
   secrets,
   serverHealth,
@@ -216,6 +221,7 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
               .get()) !== undefined,
         ),
     },
+    oauth: oauthRepositories(binding, workspaceId),
     profiles: profileRepositories(binding, workspaceId),
     catalog: registryRepositories(binding, workspaceId),
     agents: {
@@ -466,6 +472,15 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
                       and(
                         eq(secrets.workspaceId, workspaceId),
                         eq(secrets.serverId, id),
+                        moved,
+                      ),
+                    ),
+                  db
+                    .delete(oauthConnections)
+                    .where(
+                      and(
+                        eq(oauthConnections.workspaceId, workspaceId),
+                        eq(oauthConnections.serverId, id),
                         moved,
                       ),
                     ),

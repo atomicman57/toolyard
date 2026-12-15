@@ -13,6 +13,7 @@ export interface AgentKey {
   readonly key: string;
 }
 interface Rule {
+  readonly serverGlob?: string;
   readonly toolGlob: string;
   readonly effect: "allow" | "deny" | "approve";
 }

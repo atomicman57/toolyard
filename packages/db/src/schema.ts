@@ -310,3 +310,44 @@ export const ownerSessions = sqliteTable(
     ),
   ],
 );
+/** How the gateway is registered with a downstream server's authorization server.
+ * Nothing here is secret: tokens and any client secret are sealed in `secrets`.
+ */
+export const oauthConnections = sqliteTable(
+  "oauth_connections",
+  {
+    workspaceId: text("workspace_id").notNull(),
+    serverId: text("server_id").notNull(),
+    issuer: text("issuer").notNull(),
+    tokenEndpoint: text("token_endpoint").notNull(),
+    tokenAuthMethod: text("token_auth_method", {
+      enum: ["none", "client_secret_basic", "client_secret_post"],
+    }).notNull(),
+    clientId: text("client_id").notNull(),
+    registration: text("registration", {
+      enum: ["static", "metadata", "dynamic"],
+    }).notNull(),
+    resource: text("resource"),
+    scope: text("scope"),
+    connectedAt: integer("connected_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.serverId] }),
+    foreignKey({
+      columns: [t.workspaceId, t.serverId],
+      foreignColumns: [servers.workspaceId, servers.id],
+    }).onDelete("cascade"),
+    check(
+      "oauth_connection_method",
+      sql`${t.tokenAuthMethod} in ('none','client_secret_basic','client_secret_post')`,
+    ),
+    check(
+      "oauth_connection_registration",
+      sql`${t.registration} in ('static','metadata','dynamic')`,
+    ),
+    check(
+      "oauth_connection_https",
+      sql`${t.issuer} like 'https://%' and ${t.tokenEndpoint} like 'https://%'`,
+    ),
+  ],
+);
