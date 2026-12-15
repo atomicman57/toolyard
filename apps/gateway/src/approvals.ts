@@ -3,6 +3,7 @@ import type {
   DurableObjectState,
 } from "@cloudflare/workers-types";
 import { argumentsHash, canonicalJson, sha256Hex } from "@toolyard/core";
+import { LIMITS } from "@toolyard/db";
 import { type Envelope, type Keyring, vault } from "@toolyard/vault";
 import { boundedBody } from "./body";
 
@@ -31,7 +32,19 @@ export interface ApprovalView extends Omit<ApprovalRecord, "sealed"> {
 export interface ApprovalRuntime {
   keyring: Keyring;
   ttlMs?: number;
+  retentionMs?: number;
 }
+/** How long a decided or expired approval stays after its expiry, with its events. */
+export const APPROVAL_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const indexKey = (record: ApprovalRecord) =>
+  `status:${record.status}:${record.createdAt.toString().padStart(16, "0")}:${record.id}`;
+const STATUSES: readonly string[] = [
+  "pending",
+  "approved",
+  "denied",
+  "expired",
+  "consumed",
+] satisfies ApprovalStatus[];
 const RECORD = "approval:";
 const HEX = /^[a-f0-9]{64}$/;
 const identifier = (text: unknown) =>
@@ -83,6 +96,18 @@ export class ApprovalDO {
       } else if (before === "approved" && action === "consume")
         record.status = "consumed";
       if (before !== record.status) {
+        await tx.delete(indexKey({ ...record, status: before }));
+        await tx.put(indexKey(record), record.id);
+        if (before === "pending") {
+          for (const counter of [
+            "pending-count",
+            `pending-count:${record.agentId}`,
+          ]) {
+            const left = ((await tx.get<number>(counter)) ?? 0) - 1;
+            if (left > 0) await tx.put(counter, left);
+            else await tx.delete(counter);
+          }
+        }
         if (["denied", "expired", "consumed"].includes(record.status))
           delete record.sealed;
         await tx.put(key, record);
@@ -125,6 +150,32 @@ export class ApprovalDO {
     return view;
   }
   async alarm(): Promise<void> {
+    const now = Date.now();
+    const dueGc = await this.ctx.storage.list<string>({
+      prefix: "gc:",
+      end: `gc:${(now + 1).toString().padStart(16, "0")}`,
+      limit: 100,
+    });
+    for (const [key, id] of dueGc) {
+      await this.transition(id, "read");
+      await this.ctx.storage.transaction(async (tx) => {
+        const record = await tx.get<ApprovalRecord>(RECORD + id);
+        if (record) {
+          await tx.delete([
+            RECORD + id,
+            indexKey(record),
+            ...STATUSES.map((status) => `outbox:${id}:${status}`),
+          ]);
+        }
+        await tx.delete(key);
+      });
+    }
+    const oldEvents = await this.ctx.storage.list({
+      prefix: "event:",
+      end: `event:${(now - (this.runtime().retentionMs ?? APPROVAL_RETENTION_MS)).toString().padStart(16, "0")}`,
+      limit: 100,
+    });
+    await this.ctx.storage.delete([...oldEvents.keys()]);
     // No full-table scan. Each scheduled expiry is indexed by its timestamp.
     const due = await this.ctx.storage.list<string>({
       prefix: "expiry:",
@@ -135,14 +186,28 @@ export class ApprovalDO {
       await this.transition(id, "read");
       await this.ctx.storage.delete(key);
     }
-    const next = await this.ctx.storage.list<string>({
+    // Keep draining bounded batches, including retention after the last expiry.
+    const nextExpiry = await this.ctx.storage.list({
       prefix: "expiry:",
       limit: 1,
     });
-    const first = next.keys().next().value;
-    if (first)
+    const nextGc = await this.ctx.storage.list({ prefix: "gc:", limit: 1 });
+    const times = [...nextExpiry.keys(), ...nextGc.keys()].map((key) =>
+      Number(key.split(":")[1]),
+    );
+    const nextEvent = await this.ctx.storage.list({
+      prefix: "event:",
+      limit: 1,
+    });
+    for (const key of nextEvent.keys())
+      times.push(
+        Number(key.split(":")[1]) +
+          (this.runtime().retentionMs ?? APPROVAL_RETENTION_MS) +
+          1,
+      );
+    if (times.length)
       await this.ctx.storage.setAlarm(
-        Math.max(Date.now() + 1, Number(first.split(":")[1])),
+        Math.max(Date.now() + 1, Math.min(...times)),
       );
   }
   async fetch(request: Request): Promise<Response> {
@@ -195,8 +260,23 @@ export class ApprovalDO {
             new TextEncoder().encode(canonicalJson(input.args)),
           ),
         };
-        await this.ctx.storage.transaction(async (tx) => {
-          if (await tx.get(key)) return;
+        const admitted = await this.ctx.storage.transaction(async (tx) => {
+          if (await tx.get(key)) return true;
+          const total = (await tx.get<number>("pending-count")) ?? 0;
+          const agentTotal =
+            (await tx.get<number>(`pending-count:${input.agentId}`)) ?? 0;
+          if (
+            total >= LIMITS.pendingApprovalsPerWorkspace ||
+            agentTotal >= LIMITS.pendingApprovalsPerAgent
+          )
+            return false;
+          await tx.put("pending-count", total + 1);
+          await tx.put(`pending-count:${input.agentId}`, agentTotal + 1);
+          await tx.put(indexKey(record), id);
+          await tx.put(
+            `gc:${(record.expiresAt + (this.runtime().retentionMs ?? APPROVAL_RETENTION_MS)).toString().padStart(16, "0")}:${id}`,
+            id,
+          );
           await tx.put(key, record);
           await tx.put(
             `expiry:${record.expiresAt.toString().padStart(16, "0")}:${id}`,
@@ -217,7 +297,13 @@ export class ApprovalDO {
           const alarm = await tx.getAlarm();
           if (alarm === null || alarm > record.expiresAt)
             await tx.setAlarm(record.expiresAt);
+          return true;
         });
+        if (!admitted)
+          return Response.json(
+            { error: "pending_approval_limit" },
+            { status: 429, headers: { "Cache-Control": "no-store" } },
+          );
         const current = await this.transition(id, "read");
         if (!current) throw new Error("Missing approval");
         return Response.json(await this.view(current.record, false));
@@ -226,20 +312,38 @@ export class ApprovalDO {
         const after = url.searchParams.get("after") ?? "";
         if (after && !HEX.test(after))
           return Response.json({ error: "invalid_cursor" }, { status: 400 });
-        const records = await this.ctx.storage.list<ApprovalRecord>({
-          prefix: RECORD,
-          ...(after ? { startAfter: RECORD + after } : {}),
+        const status = url.searchParams.get("status") ?? "pending";
+        if (!STATUSES.includes(status))
+          return Response.json({ error: "invalid_status" }, { status: 400 });
+        const cursor = after
+          ? await this.ctx.storage.get<ApprovalRecord>(RECORD + after)
+          : undefined;
+        if (after && !cursor)
+          return Response.json({ error: "invalid_cursor" }, { status: 400 });
+        const records = await this.ctx.storage.list<string>({
+          prefix: `status:${status}:`,
+          reverse: true,
+          // By creation time, so a decision between pages doesn't break paging.
+          ...(cursor
+            ? {
+                end: indexKey({ ...cursor, status: status as ApprovalStatus }),
+              }
+            : {}),
           limit: 100,
         });
         const views: ApprovalView[] = [];
-        for (const record of records.values()) {
-          const current = await this.transition(record.id, "read");
-          if (current) views.push(await this.view(current.record, true));
+        for (const id of records.values()) {
+          const current = await this.transition(id, "read");
+          if (current?.record.status === status)
+            views.push(await this.view(current.record, true));
         }
-        return Response.json({
-          approvals: views,
-          next: views.length === 100 ? views.at(-1)?.id : null,
-        });
+        return Response.json(
+          {
+            approvals: views,
+            next: records.size === 100 ? [...records.values()].at(-1) : null,
+          },
+          { headers: { "Cache-Control": "no-store" } },
+        );
       }
       if (url.pathname === "/events" && request.method === "GET") {
         const after = url.searchParams.get("after");
@@ -301,21 +405,29 @@ export async function approvalRequest(
     method: body === undefined ? "GET" : "POST",
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
+  const headers = new Headers(Object.fromEntries(response.headers));
+  headers.set("Cache-Control", "no-store");
   return new Response(response.body as unknown as BodyInit, {
     status: response.status,
-    headers: Object.fromEntries(response.headers),
+    headers,
   });
 }
-/** Pending results reveal only an opaque ID and state. They never echo arguments. */
+/** Too many undecided requests. Safe to tell the agent: it names no other agent. */
+export class PendingApprovalLimitError extends Error {}
+/** Pending results reveal only an opaque ID and state. They never echo arguments.
+ * `beforeConsume` runs after the hold and throws to keep an approval unspent.
+ */
 export async function requireApproval(
   namespace: DurableObjectNamespace,
   workspace: string,
   input: ApprovalInput,
   signal: AbortSignal,
   holdMs = 25_000,
+  beforeConsume: () => Promise<void> = async () => {},
 ) {
   const read = async (path: string, body?: unknown) => {
     const response = await approvalRequest(namespace, workspace, path, body);
+    if (response.status === 429) throw new PendingApprovalLimitError();
     if (!response.ok) throw new Error("Approval unavailable");
     return (await response.json()) as ApprovalView & { claimed?: boolean };
   };
@@ -335,6 +447,8 @@ export async function requireApproval(
   }
   signal.throwIfAborted();
   if (record.status === "approved") {
+    await beforeConsume();
+    signal.throwIfAborted();
     const claim = await read(`/${record.id}/consume`, {});
     if (claim.claimed) return undefined;
     record = claim;
