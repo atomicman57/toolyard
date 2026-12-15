@@ -16,14 +16,14 @@
   "license": "MIT",
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "1.4.2",
-    "@modelcontextprotocol/server": "2.4.0",
+    "@modelcontextprotocol/server": "2.5.0",
     "@toolyard/core": "workspace:*",
     "@toolyard/db": "workspace:*",
     "@toolyard/proxy": "workspace:*",
     "@toolyard/vault": "workspace:*",
     "agents": "0.36.2",
     "hono": "5.0.3",
-    "ipaddr.js": "2.3.0",
+    "ipaddr.js": "2.5.0",
     "@toolyard/telemetry": "workspace:*"
   }
 }
