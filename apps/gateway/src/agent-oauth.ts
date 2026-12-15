@@ -8,6 +8,7 @@ import type { KVNamespace } from "@cloudflare/workers-types";
 import type { repositories } from "@toolyard/db";
 import { boundedBody } from "./body";
 import { CALLBACK_PATH } from "./downstream-oauth";
+import { hashApiKey } from "./keys";
 import { type Owner, ownerSessions } from "./owner";
 import { consentPage, messagePage, PAGE_HEADERS, signInPage } from "./pages";
 
@@ -34,8 +35,16 @@ export interface AgentOAuthOptions {
   readonly workspaceId: string;
   readonly owner: Owner;
 }
+interface IssuedRefresh {
+  readonly userId: string;
+  readonly grantId: string;
+}
 export type TokenResult =
   { readonly agentId: string } | "invalid_token" | "insufficient_scope";
+
+/** Kept apart from the library's own prefixes; holds a hash, never the token. */
+const issuedKey = async (token: string) =>
+  `issued-refresh:${await hashApiKey(token)}`;
 
 const page = (
   body: ReturnType<typeof messagePage>,
@@ -94,6 +103,69 @@ export function agentOAuth(options: AgentOAuthOptions) {
   /** Browsers always send Origin on a POST, so a missing one is refused too. */
   const sameOrigin = (request: Request) =>
     request.headers.get("Origin") === issuer;
+
+  /** Refresh-token reuse ends the grant (RFC 9700 section 4.14.2). The library only
+   * rejects a superseded token, so this remembers the hash of every refresh token the
+   * endpoint issues. One that was issued here and no longer works was either replayed
+   * or lost its place to a replay: two parties hold the chain, so neither keeps it.
+   */
+  async function token(
+    request: Request,
+    env: OAuthBindings,
+    context: Parameters<typeof server.fetch>[2],
+  ): Promise<Response> {
+    let presented: string | null;
+    try {
+      presented = (await form(request.clone())).get("refresh_token");
+    } catch {
+      return Response.json(
+        { error: "invalid_request" },
+        { status: 413, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    const response = await server.fetch(request, env, context);
+    const result = (await response
+      .clone()
+      .json()
+      .catch(() => undefined)) as
+      | { error?: string; access_token?: string; refresh_token?: string }
+      | undefined;
+    if (response.ok && result?.access_token && result.refresh_token) {
+      const issued = await server
+        .getOAuthApi(env)
+        .unwrapToken(result.access_token);
+      // Fail closed: an unrecorded token could be replayed unnoticed. The client
+      // still holds the previous one, which the library honours for a retry.
+      if (!issued) throw new Error("Issued token not recorded");
+      await env.OAUTH_KV.put(
+        await issuedKey(result.refresh_token),
+        JSON.stringify({
+          userId: issued.userId,
+          grantId: issued.grantId,
+        } satisfies IssuedRefresh),
+        { expirationTtl: REFRESH_TOKEN_SECONDS },
+      );
+    } else if (presented && result?.error === "invalid_grant") {
+      const reused = await env.OAUTH_KV.get<IssuedRefresh>(
+        await issuedKey(presented),
+        "json",
+      );
+      if (reused) {
+        await server
+          .getOAuthApi(env)
+          .revokeGrant(reused.grantId, reused.userId);
+        console.warn(
+          JSON.stringify({
+            event: "oauth.refresh_reused",
+            workspaceId,
+            agentId: reused.userId,
+            grantId: reused.grantId,
+          }),
+        );
+      }
+    }
+    return response;
+  }
 
   async function showConsent(
     request: Request,
@@ -204,7 +276,11 @@ export function agentOAuth(options: AgentOAuthOptions) {
       request: Request,
       env: OAuthBindings,
       context: Parameters<typeof server.fetch>[2],
-    ) => server.fetch(request, env, context),
+    ) =>
+      request.method === "POST" &&
+      new URL(request.url).pathname === "/oauth/token"
+        ? token(request, env, context)
+        : server.fetch(request, env, context),
 
     async authorize(
       request: Request,
