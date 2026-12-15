@@ -7,6 +7,9 @@ export const LIMITS = {
   /** Undecided approvals. Agents choose operation IDs, so these bound the queue. */
   pendingApprovalsPerAgent: 16,
   pendingApprovalsPerWorkspace: 256,
+  /** Calls running at once on one server. No agent may hold more than half. */
+  callsPerServer: 8,
+  callsPerServerPerAgent: 4,
   profiles: 64,
   membershipsPerAgent: 64,
   rules: 256,

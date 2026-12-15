@@ -219,7 +219,10 @@ export function createGateway(dependencies: GatewayDependencies) {
                     dependencies.scope.workspaceId,
                     "/leases",
                     "POST",
-                    JSON.stringify({ serverId: connection.server.id }),
+                    JSON.stringify({
+                      serverId: connection.server.id,
+                      agentId: current().agentId,
+                    }),
                   );
                   if (lease.ok) {
                     leaseId = ((await lease.json()) as { id: string }).id;
@@ -227,7 +230,7 @@ export function createGateway(dependencies: GatewayDependencies) {
                   }
                   if (lease.status !== 429 || Date.now() >= until)
                     throw new Error("Server busy");
-                  await new Promise((resolve) => setTimeout(resolve, 25));
+                  await new Promise((resolve) => setTimeout(resolve, 100));
                 }
               }
               try {
@@ -260,6 +263,8 @@ export function createGateway(dependencies: GatewayDependencies) {
                   current().spans.push(span);
                 }
               } finally {
+                // A failed release must not hide the result of a call that has
+                // already run. The lease expires by itself.
                 if (leaseId && namespace)
                   await registryRequest(
                     namespace,
@@ -270,7 +275,7 @@ export function createGateway(dependencies: GatewayDependencies) {
                       serverId: connection.server.id,
                       release: leaseId,
                     }),
-                  );
+                  ).catch(() => {});
               }
             },
             list: async () => {
