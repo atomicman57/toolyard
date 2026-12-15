@@ -5,6 +5,7 @@ import {
   approvalRequest,
   requireApproval,
 } from "../apps/gateway/src/approvals";
+import { LIMITS } from "../packages/db/src/index";
 import { registryHarness } from "./registry-harness";
 
 let sandbox: Awaited<ReturnType<typeof registryHarness>>;
@@ -112,4 +113,138 @@ it("scopes approvals and encrypted arguments to one workspace", async () => {
     fingerprint: "bad",
   });
   expect(bad.status).toBe(400);
+});
+
+it("caps concurrent pending requests by agent and workspace, preserving retries", async () => {
+  const workspace = "quota-test";
+  const first = input();
+  const responses = await Promise.all(
+    Array.from({ length: LIMITS.pendingApprovalsPerAgent + 4 }, (_, i) =>
+      approvalRequest(
+        namespace,
+        workspace,
+        "/request",
+        i === 0 ? first : input(),
+      ),
+    ),
+  );
+  expect(responses.filter((r) => r.status === 200)).toHaveLength(
+    LIMITS.pendingApprovalsPerAgent,
+  );
+  expect(responses.filter((r) => r.status === 429)).toHaveLength(4);
+  const accepted = await approvalRequest(
+    namespace,
+    workspace,
+    "/request",
+    first,
+  );
+  expect(accepted.status).toBe(200);
+  const record = (await accepted.json()) as ApprovalView;
+  for (
+    let i = 1;
+    i < LIMITS.pendingApprovalsPerWorkspace / LIMITS.pendingApprovalsPerAgent;
+    i++
+  ) {
+    for (let j = 0; j < LIMITS.pendingApprovalsPerAgent; j++)
+      expect(
+        (
+          await approvalRequest(namespace, workspace, "/request", {
+            ...input(),
+            agentId: `agent-${i}`,
+          })
+        ).status,
+      ).toBe(200);
+  }
+  const full = await approvalRequest(namespace, workspace, "/request", {
+    ...input(),
+    agentId: "another",
+  });
+  expect(full.status).toBe(429);
+  expect(await full.json()).toEqual({ error: "pending_approval_limit" });
+  await approvalRequest(namespace, workspace, `/${record.id}/denied`, {});
+  expect(
+    (
+      await approvalRequest(namespace, workspace, "/request", {
+        ...input(),
+        agentId: "another",
+      })
+    ).status,
+  ).toBe(200);
+});
+it("lists pending only by default, newest first, and filters terminal status", async () => {
+  const create = async () =>
+    (await (
+      await approvalRequest(namespace, "quota-list", "/request", input())
+    ).json()) as ApprovalView;
+  const first = await create();
+  const second = await create();
+  await approvalRequest(namespace, "quota-list", `/${first.id}/denied`, {});
+  const response = await approvalRequest(namespace, "quota-list", "/");
+  expect(response.headers.get("Cache-Control")).toBe("no-store");
+  expect(await response.json()).toMatchObject({
+    approvals: [{ id: second.id }],
+  });
+  expect(
+    await (
+      await approvalRequest(namespace, "quota-list", "/?status=denied")
+    ).json(),
+  ).toMatchObject({ approvals: [{ id: first.id }] });
+  const third = await create();
+  expect(
+    await (await approvalRequest(namespace, "quota-list", "/")).json(),
+  ).toMatchObject({ approvals: [{ id: third.id }, { id: second.id }] });
+  // A cursor stays valid after its approval is decided.
+  await approvalRequest(namespace, "quota-list", `/${third.id}/approved`, {});
+  expect(
+    await (
+      await approvalRequest(namespace, "quota-list", `/?after=${third.id}`)
+    ).json(),
+  ).toMatchObject({ approvals: [{ id: second.id }], next: null });
+  expect(
+    (await approvalRequest(namespace, "quota-list", "/?status=other")).status,
+  ).toBe(400);
+});
+it("purges expired records and their events after retention", async () => {
+  const created = (await (
+    await approvalRequest(namespace, "retention", "/request", input())
+  ).json()) as ApprovalView;
+  await expect
+    .poll(
+      async () =>
+        (await approvalRequest(namespace, "retention", `/${created.id}`))
+          .status,
+      { timeout: 5000, interval: 100 },
+    )
+    .toBe(404);
+  await expect
+    .poll(
+      async () =>
+        await (await approvalRequest(namespace, "retention", "/events")).json(),
+      { timeout: 5000, interval: 100 },
+    )
+    .toEqual({ events: [], next: null });
+});
+it("re-authorizes before consuming an approved decision", async () => {
+  const value = input();
+  const record = (await (
+    await approvalRequest(namespace, "workspace-a", "/request", value)
+  ).json()) as ApprovalView;
+  await approvalRequest(namespace, "workspace-a", `/${record.id}/approved`, {});
+  await expect(
+    requireApproval(
+      namespace,
+      "workspace-a",
+      value,
+      new AbortController().signal,
+      0,
+      async () => {
+        throw new Error("revoked");
+      },
+    ),
+  ).rejects.toThrow("revoked");
+  expect(
+    await (
+      await approvalRequest(namespace, "workspace-a", `/${record.id}`)
+    ).json(),
+  ).toMatchObject({ status: "approved" });
 });

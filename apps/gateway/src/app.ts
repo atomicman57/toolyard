@@ -39,7 +39,11 @@ import { createMcpHandler } from "agents/mcp/server";
 import { type Context, Hono } from "hono";
 import ipaddr from "ipaddr.js";
 import type { AgentOAuth, OAuthBindings } from "./agent-oauth";
-import { approvalRequest, requireApproval } from "./approvals";
+import {
+  approvalRequest,
+  PendingApprovalLimitError,
+  requireApproval,
+} from "./approvals";
 import { boundedBody } from "./body";
 import { connectServer } from "./credentials";
 import {
@@ -416,23 +420,25 @@ export function createGateway(dependencies: GatewayDependencies) {
                     },
                     current().request.signal,
                     dependencies.approvals?.holdMs,
+                    async () => {
+                      // A hold may span a revocation or policy/catalog edit. Check all
+                      // authorization again before spending the single-use decision.
+                      const agent = await current().repo.agents.get(
+                        current().agentId,
+                      );
+                      if (!agent || agent.revokedAt !== null) throw notFound();
+                      current().rules = await current().repo.profiles.forAgent(
+                        current().agentId,
+                      );
+                      const fresh = (await registryEntries()).find(
+                        (item) =>
+                          item.exposed === entry.exposed &&
+                          item.fingerprint === entry.fingerprint,
+                      );
+                      if (!fresh) throw notFound();
+                    },
                   );
                   if (pending) return pending;
-                  // A hold may span a revocation or policy/catalog edit. Check all
-                  // authorization again before spending the single-use decision.
-                  const agent = await current().repo.agents.get(
-                    current().agentId,
-                  );
-                  if (!agent || agent.revokedAt !== null) throw notFound();
-                  current().rules = await current().repo.profiles.forAgent(
-                    current().agentId,
-                  );
-                  const fresh = (await registryEntries()).find(
-                    (item) =>
-                      item.exposed === entry.exposed &&
-                      item.fingerprint === entry.fingerprint,
-                  );
-                  if (!fresh) throw notFound();
                 }
                 return remote.call(
                   entry.tool.name,
@@ -451,6 +457,8 @@ export function createGateway(dependencies: GatewayDependencies) {
             return remote.call(entry.tool.name, request.params.arguments ?? {});
           });
         } catch (error) {
+          if (error instanceof PendingApprovalLimitError)
+            throw new ProtocolError(-32000, "Pending approval limit reached");
           if (error instanceof ProtocolError && error.code === INVALID_PARAMS)
             throw notFound();
           throw new ProtocolError(-32603, "Downstream unavailable");
