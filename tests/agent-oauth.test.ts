@@ -539,9 +539,11 @@ describe("tokens", () => {
         createdAt: number;
         expiresAt: number;
       } | null;
-      expect((grant?.expiresAt ?? 0) - (grant?.createdAt ?? 0)).toBe(
-        7 * 24 * 60 * 60,
-      );
+      // createdAt is set at consent and expiresAt at the code exchange, so the
+      // whole-second clock can tick in between.
+      const lifetime = (grant?.expiresAt ?? 0) - (grant?.createdAt ?? 0);
+      expect(lifetime).toBeGreaterThanOrEqual(7 * 24 * 60 * 60);
+      expect(lifetime).toBeLessThan(7 * 24 * 60 * 60 + 60);
     }
     for (const secret of [
       tokens.access_token,
