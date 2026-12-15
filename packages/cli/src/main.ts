@@ -62,7 +62,11 @@ async function admin(path: string, method = "GET", body?: unknown) {
 }
 async function main() {
   if (command === "--version") {
-    console.log("0.1.0");
+    // One level up from src/, dist/ and the packed archive alike.
+    const manifest = JSON.parse(
+      await readFile(new URL("../package.json", import.meta.url), "utf8"),
+    ) as { version: string };
+    console.log(manifest.version);
     return;
   }
   if (command === "--help") {

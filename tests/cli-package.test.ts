@@ -27,7 +27,7 @@ it("packs a standalone versioned CLI and runs it without workspace modules", asy
       (
         await run(process.execPath, [cli, "--version"], { cwd: dir })
       ).stdout.trim(),
-    ).toBe("0.1.0");
+    ).toBe(manifest.version);
     expect(
       (await run(process.execPath, [cli, "--help"], { cwd: dir })).stdout,
     ).toContain("credential-storage");
