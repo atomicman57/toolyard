@@ -681,3 +681,57 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
     },
   };
 }
+
+/** DEMO ONLY. Deletes a whole workspace at once, its audit journal included, and no
+ * backup or undo exists. Only the synthetic demo may call it, for rooms that expire
+ * within the hour; production has no route that does (tests/demo-boundary.test.ts).
+ * It lives here because SQL belongs to packages/db. Fixed table names, children first,
+ * one scoped parameter per statement, so the batch stays below D1's limit.
+ */
+export async function removeWorkspace(
+  binding: D1Database,
+  scope: WorkspaceScope,
+): Promise<void> {
+  if (!issuedScopes.has(scope)) throw new RepositoryError("invalid_scope");
+  const children = [
+    "owner_challenges",
+    "owner_passkeys",
+    "owner_sessions",
+    "agent_key_events",
+    "agent_profiles",
+    "profile_rules",
+    "profiles",
+    "agents",
+    "oauth_connections",
+    "secrets",
+    "tool_risks",
+    "tool_catalog",
+    "tool_versions",
+    "server_health",
+    "servers",
+    "devices",
+    "audit_events",
+  ];
+  await binding.batch([
+    ...children.map((table) =>
+      binding
+        .prepare(`DELETE FROM ${table} WHERE workspace_id = ?`)
+        .bind(scope.workspaceId),
+    ),
+    binding
+      .prepare("DELETE FROM workspaces WHERE id = ?")
+      .bind(scope.workspaceId),
+  ]);
+}
+export async function workspaceExists(
+  binding: D1Database,
+  scope: WorkspaceScope,
+): Promise<boolean> {
+  if (!issuedScopes.has(scope)) throw new RepositoryError("invalid_scope");
+  return (
+    (await binding
+      .prepare("SELECT id FROM workspaces WHERE id = ?")
+      .bind(scope.workspaceId)
+      .first()) !== null
+  );
+}

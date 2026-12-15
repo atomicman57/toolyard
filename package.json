@@ -16,7 +16,8 @@
     "audit:deps": "pnpm audit --audit-level high",
     "build": "turbo run build",
     "db:generate": "drizzle-kit generate",
-    "test:e2e": "pnpm --filter @toolyard/dashboard build:worker && vitest run --config vitest.e2e.config.ts"
+    "test:e2e": "pnpm --filter @toolyard/dashboard build:worker && vitest run --config vitest.e2e.config.ts",
+    "bench:local": "vitest run --config vitest.bench.config.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",

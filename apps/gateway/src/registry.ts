@@ -89,6 +89,7 @@ export class RegistryCoordinator {
   private queue: Promise<unknown> = Promise.resolve();
   private publishTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly listeners = new Set<Listener>();
+  private disposed = false;
   private readonly watches = new Map<string, AbortController>();
   private readonly watchRetries = new Map<
     string,
@@ -421,6 +422,7 @@ export class RegistryCoordinator {
     }
   }
   private startWatch(server: Server) {
+    if (this.disposed) return;
     if (
       this.watches.has(server.id) ||
       (this.watchRetries.get(server.id)?.at ?? 0) > Date.now()
@@ -472,7 +474,23 @@ export class RegistryCoordinator {
       Math.max(0, state.last + this.resyncIntervalMs - Date.now()),
     );
   }
+  /** Subclasses may expose this only through a trusted internal demo binding. */
+  protected async resetEphemeralState(): Promise<void> {
+    this.disposed = true;
+    await this.serialize(async () => {
+      for (const controller of this.watches.values()) controller.abort();
+      this.watches.clear();
+      for (const state of this.resyncs.values())
+        if (state.timer) clearTimeout(state.timer);
+      this.resyncs.clear();
+      for (const listener of [...this.listeners]) this.close(listener);
+      if (this.publishTimer) clearTimeout(this.publishTimer);
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+    });
+  }
   async alarm(): Promise<void> {
+    if (this.disposed) return;
     await this.serialize(async () => {
       for (const server of await this.repo().servers.list())
         if (server.enabled) {

@@ -282,6 +282,10 @@ importers:
         version: 19.2.3(@types/react@19.2.14)
 
   apps/demo-servers:
+    dependencies:
+      '@modelcontextprotocol/server':
+        specifier: 2.4.0
+        version: 2.4.0
     devDependencies:
       '@toolyard/config':
         specifier: workspace:*
@@ -304,6 +308,9 @@ importers:
       '@toolyard/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@toolyard/demo-servers':
+        specifier: workspace:*
+        version: link:../demo-servers
       '@toolyard/proxy':
         specifier: workspace:*
         version: link:../../packages/proxy

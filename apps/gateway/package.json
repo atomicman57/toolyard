@@ -25,6 +25,7 @@
     "hono": "5.0.3",
     "ipaddr.js": "2.3.0",
     "@toolyard/telemetry": "workspace:*",
-    "@simplewebauthn/server": "14.2.0"
+    "@simplewebauthn/server": "14.2.0",
+    "@toolyard/demo-servers": "workspace:*"
   }
 }

@@ -1,0 +1,13 @@
+{
+  "name": "toolyard-demo-servers",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [{ "name": "TOOLS", "class_name": "DemoTools" }]
+  },
+  "migrations": [
+    { "tag": "demo-tools-v1", "new_sqlite_classes": ["DemoTools"] }
+  ]
+}
