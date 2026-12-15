@@ -809,3 +809,28 @@ describe("revoked agents", () => {
     expect(await b.agents.get("p1")).toBeDefined();
   });
 });
+
+it("opportunistically purges only expired owner sessions in this workspace", async () => {
+  const now = 1000;
+  await a.ownerSessions.create(
+    { idHash: "a".repeat(64), credentialId: "owner", expiresAt: now },
+    now - 1,
+  );
+  await b.ownerSessions.create(
+    { idHash: "b".repeat(64), credentialId: "owner", expiresAt: now },
+    now - 1,
+  );
+  await a.ownerSessions.create(
+    { idHash: "c".repeat(64), credentialId: "owner", expiresAt: now + 1 },
+    now,
+  );
+  const rows = await db
+    .prepare(
+      "SELECT id_hash FROM owner_sessions WHERE credential_id = 'owner' ORDER BY id_hash",
+    )
+    .all();
+  expect(rows.results).toEqual([
+    { id_hash: "b".repeat(64) },
+    { id_hash: "c".repeat(64) },
+  ]);
+});

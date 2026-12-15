@@ -461,7 +461,11 @@ describe("tokens", () => {
     const first = await refresh(tokens.refresh_token);
     expect(first.status).toBe(200);
     expect(first.body.refresh_token).not.toBe(tokens.refresh_token);
-    const second = await refresh(first.body.refresh_token);
+    // Pin the library grace window: replay succeeds until the successor is used.
+    const replay = await refresh(tokens.refresh_token);
+    expect(replay.status).toBe(200);
+    expect((await listing(replay.body.access_token)).status).toBe(200);
+    const second = await refresh(replay.body.refresh_token);
     expect(second.status).toBe(200);
     expect((await listing(second.body.access_token)).status).toBe(200);
     expect((await refresh(tokens.refresh_token)).status).toBe(400);
@@ -487,6 +491,20 @@ describe("tokens", () => {
       dump.push(name, String(await kv.get(name, "text")));
     const text = dump.join("\n");
     expect(text).toContain("grant:");
+    for (const { name } of (await kv.list()).keys) {
+      if (
+        name !==
+        `grant:${tokens.refresh_token?.split(":").slice(0, 2).join(":")}`
+      )
+        continue;
+      const grant = (await kv.get(name, "json")) as {
+        createdAt: number;
+        expiresAt: number;
+      } | null;
+      expect((grant?.expiresAt ?? 0) - (grant?.createdAt ?? 0)).toBe(
+        7 * 24 * 60 * 60,
+      );
+    }
     for (const secret of [
       tokens.access_token,
       tokens.refresh_token ?? "",

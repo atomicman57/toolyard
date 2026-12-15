@@ -675,7 +675,18 @@ export class RegistryCoordinator {
               body.name,
               body.risk,
             );
-            if (updated) this.publish();
+            if (updated) {
+              console.info(
+                JSON.stringify({
+                  event: "registry.tool.risk_changed",
+                  workspaceId: this.scope().workspaceId,
+                  serverId: id,
+                  tool: body.name,
+                  risk: body.risk,
+                }),
+              );
+              this.publish();
+            }
             return Response.json(
               { updated },
               { status: updated ? 200 : 404, headers },

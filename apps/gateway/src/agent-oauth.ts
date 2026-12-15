@@ -20,7 +20,7 @@ export interface OAuthBindings {
  */
 export const TOOLS_SCOPE = "mcp:tools";
 export const ACCESS_TOKEN_SECONDS = 15 * 60;
-export const REFRESH_TOKEN_SECONDS = 30 * 24 * 60 * 60;
+export const REFRESH_TOKEN_SECONDS = 7 * 24 * 60 * 60;
 const FORM_LIMIT = 16 * 1024;
 interface GrantProps {
   readonly workspaceId: string;
