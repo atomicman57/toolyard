@@ -31,9 +31,7 @@ export type EgressConnect = (
   address: { hostname: string; port: number },
   options: { secureTransport: "starttls"; allowHalfOpen: boolean },
 ) => EgressSocket;
-/** Re-resolve every request, including SDK retries/negotiation; reject all redirects.
- * No runtime adapter is supplied until its address-pinning behavior is verified.
- */
+/** Re-resolve every request, including SDK retries/negotiation; reject all redirects. */
 export function guardedFetch(egress: PinnedEgress): typeof fetch {
   return async (input, init) => {
     const request = new Request(input, init);

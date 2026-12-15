@@ -4,14 +4,14 @@ import type {
   EgressSocket,
   PinnedEgress,
 } from "../packages/proxy/src/index";
+import { createPinnedEgress } from "../packages/proxy/src/index";
 import {
   checkPinnedEgress,
   PinnedEgressViolation,
 } from "../packages/testkit/src/index";
 
-/** TEST-ONLY reference adapter: just enough HTTP/1.1 to prove the harness accepts
- * a conforming shape. One request per connection, reads to EOF. It is
- * not the production adapter tracked in docs/adr/0003 and is never composed.
+/** TEST-ONLY adapter that can break one rule at a time, to prove the harness
+ * notices each. It buffers to EOF; the production adapter is createPinnedEgress.
  */
 interface Options {
   readonly dial?: (url: URL, address: string) => string;
@@ -25,6 +25,10 @@ interface Options {
   readonly noAbort?: boolean;
   readonly opaqueAbort?: boolean;
   readonly hangOnMalformed?: boolean;
+  readonly acceptTruncated?: boolean;
+  readonly noHeaderCap?: boolean;
+  readonly preferLength?: boolean;
+  readonly refuseHttp10?: boolean;
 }
 function referenceAdapter(options: Options = {}) {
   return (connect: EgressConnect): PinnedEgress => {
@@ -117,6 +121,19 @@ function referenceAdapter(options: Options = {}) {
           if (options.hangOnMalformed) await wait(new Promise(() => {}));
           throw new Error("invalid response header");
         }
+        const length = responseHeaders.get("Content-Length");
+        if (head.length > 16 * 1024 && !options.noHeaderCap)
+          throw new Error("headers too large");
+        if (options.refuseHttp10 && status.startsWith("HTTP/1.0"))
+          throw new Error("unsupported version");
+        if (length !== null && responseHeaders.has("Transfer-Encoding")) {
+          if (!options.preferLength) throw new Error("ambiguous framing");
+          responseHeaders.delete("Transfer-Encoding");
+        }
+        if (length !== null && !options.acceptTruncated) {
+          if (!/^[0-9]+$/.test(length)) throw new Error("bad length");
+          if (payload.length < Number(length)) throw new Error("truncated");
+        }
         if (responseHeaders.get("Transfer-Encoding") === "chunked") {
           let decoded = "";
           for (;;) {
@@ -179,6 +196,11 @@ function referenceAdapter(options: Options = {}) {
 }
 
 describe("PinnedEgress conformance harness", () => {
+  it("accepts the production adapter", async () => {
+    await expect(
+      checkPinnedEgress((connect) => createPinnedEgress({ connect })),
+    ).resolves.toBeUndefined();
+  });
   it("accepts an adapter that pins addresses and names the TLS server", async () => {
     await expect(
       checkPinnedEgress(referenceAdapter()),
@@ -221,6 +243,26 @@ describe("PinnedEgress conformance harness", () => {
       "ignoring abort",
       { noAbort: true },
       /connect abort timeout: adapter ignored abort deadline/,
+    ],
+    [
+      "accepting a truncated body",
+      { acceptTruncated: true },
+      /body shorter than Content-Length: unsafe or aborted response was accepted/,
+    ],
+    [
+      "accepting unbounded headers",
+      { noHeaderCap: true },
+      /oversized response headers: unsafe or aborted response was accepted/,
+    ],
+    [
+      "guessing when both framings are present",
+      { preferLength: true },
+      /both Content-Length and Transfer-Encoding: unsafe or aborted response was accepted/,
+    ],
+    [
+      "losing HTTP/1.0 read-to-close bodies",
+      { refuseHttp10: true },
+      /HTTP\/1\.0 body ends when the peer closes: fetch failed/,
     ],
     [
       "hiding an abort behind a generic error",

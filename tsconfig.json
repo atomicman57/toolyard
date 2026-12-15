@@ -4,5 +4,10 @@
     "types": ["node"],
     "lib": ["ES2023", "DOM"]
   },
-  "include": ["vitest.config.ts", "tests/**/*.ts", "drizzle.config.ts"]
+  "include": [
+    "vitest.config.ts",
+    "tests/**/*.ts",
+    "drizzle.config.ts",
+    "scripts/**/*.ts"
+  ]
 }

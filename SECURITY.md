@@ -88,12 +88,11 @@ checker is a development guard with documented limits, not runtime authorization
   public resolved-address checks on **every request**, and connection pinning to
   the validated addresses with TLS hostname verification. Missing composition
   fails closed. Generic Workers fetch cannot prove pinning and is not an adapter.
-  The runtime adapter remains a deployment prerequisite; tests use a synthetic
-  service binding and do not establish safety of an arbitrary production adapter.
-  The planned adapter is described in
-  [ADR-0003](docs/adr/0003-pinned-egress-adapter.md) and tracked in
-  [#20](https://github.com/atomicman57/toolyard/issues/20). It must pass the
-  `checkPinnedEgress` harness in `@toolyard/testkit` before it is composed.
+  `createPinnedEgress` is the adapter
+  ([ADR-0003](docs/adr/0003-pinned-egress-adapter.md)). It passes the
+  `checkPinnedEgress` harness and local workerd tests, and must pass the
+  [live checks](docs/live-checks.md) on the deployed runtime before use
+  ([#20](https://github.com/atomicman57/toolyard/issues/20)).
 - Every 3xx response (300-399, including 304) is rejected, as are
   public-to-public redirects. The transport never sends conditional requests, so
   a 304 is as unexpected as a redirect. There is no
