@@ -1,6 +1,7 @@
 import { profileRepositories } from "./profiles";
 
 export type { StoredRule } from "./profiles";
+export { InvalidMembershipError, LIMITS } from "./profiles";
 
 import { registryRepositories } from "./registry";
 
@@ -104,8 +105,7 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
     }
   }
   /** Key lifecycle change on an active agent plus its audit event, in one batch.
-   * The registry coordinator is the sole, serialized writer, so the active check
-   * read here still holds when the batch runs.
+   * The update itself is the active check; the event follows only if it landed.
    */
   function changeKey(
     id: string,
@@ -119,22 +119,31 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
         eq(agents.id, id),
         isNull(agents.revokedAt),
       );
-      const current = await db
-        .select({ keyPrefix: agents.keyPrefix })
-        .from(agents)
-        .where(active)
-        .get();
-      if (!current) return false;
+      // One atomic batch. The event is copied from the agent row only if the
+      // guarded update just changed it (changes() reports the statement before),
+      // so a key that a concurrent request revoked or rotated first gets no
+      // phantom audit entry. The prefix read is the row's post-update value.
       const [changed] = await db.batch([
         db.update(agents).set(set).where(active).returning({ id: agents.id }),
-        db.insert(agentKeyEvents).values({
-          workspaceId,
-          id: crypto.randomUUID(),
-          agentId: id,
-          event,
-          keyPrefix: "keyPrefix" in set ? set.keyPrefix : current.keyPrefix,
-          at: now,
-        }),
+        db.insert(agentKeyEvents).select(
+          db
+            .select({
+              workspaceId: agents.workspaceId,
+              id: sql<string>`${crypto.randomUUID()}`.as("id"),
+              agentId: agents.id,
+              event: sql<typeof event>`${event}`.as("event"),
+              keyPrefix: agents.keyPrefix,
+              at: sql<number>`${now}`.as("at"),
+            })
+            .from(agents)
+            .where(
+              and(
+                eq(agents.workspaceId, workspaceId),
+                eq(agents.id, id),
+                sql`changes() = 1`,
+              ),
+            ),
+        ),
       ]);
       return changed.length === 1;
     });

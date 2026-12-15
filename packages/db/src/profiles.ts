@@ -1,4 +1,22 @@
 import type { D1Database } from "@cloudflare/workers-types";
+/** Per-workspace admin quotas. Membership size is enforced here as well as at the
+ * HTTP boundary, so no caller can exceed it.
+ */
+export const LIMITS = {
+  agents: 1000,
+  profiles: 64,
+  membershipsPerAgent: 64,
+  rules: 256,
+} as const;
+/** A membership list that is malformed or names a profile outside the workspace:
+ * the caller's fault. Storage failures surface as other errors.
+ */
+export class InvalidMembershipError extends Error {
+  constructor() {
+    super("invalid_membership");
+    this.name = "InvalidMembershipError";
+  }
+}
 export interface StoredRule {
   readonly id: string;
   readonly profileId: string;
@@ -123,8 +141,11 @@ export function profileRepositories(db: D1Database, workspace: string) {
       ).results.map((row) => row.profile_id);
     },
     async assign(agentId: string, ids: readonly string[]): Promise<boolean> {
-      if (ids.length > 64 || new Set(ids).size !== ids.length)
-        throw new Error("invalid_membership");
+      if (
+        ids.length > LIMITS.membershipsPerAgent ||
+        new Set(ids).size !== ids.length
+      )
+        throw new InvalidMembershipError();
       const agent = await statement(
         "SELECT id FROM agents WHERE workspace_id=? AND id=? AND revoked_at IS NULL",
         workspace,
@@ -137,7 +158,7 @@ export function profileRepositories(db: D1Database, workspace: string) {
         JSON.stringify(ids),
       ).all<{ id: string }>();
       if (profiles.results.length !== ids.length)
-        throw new Error("invalid_membership");
+        throw new InvalidMembershipError();
       await db.batch([
         statement(
           "DELETE FROM agent_profiles WHERE workspace_id=? AND agent_id=?",

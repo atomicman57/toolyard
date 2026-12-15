@@ -1,13 +1,11 @@
-import type { repositories } from "@toolyard/db";
+import {
+  InvalidMembershipError,
+  LIMITS,
+  type repositories,
+} from "@toolyard/db";
 import { hashApiKey } from "./keys";
 
 export type ScopedRepositories = ReturnType<typeof repositories>;
-export const LIMITS = {
-  agents: 1000,
-  profiles: 64,
-  membershipsPerAgent: 64,
-  rules: 256,
-} as const;
 const validName = (name: unknown): name is string =>
   typeof name === "string" && !!name.trim() && name.length <= 128;
 /** `*` and `?` wildcards; a run of `*` is rejected because it means nothing more
@@ -138,8 +136,11 @@ export async function manageAgents(
           try {
             // Unknown or foreign profile IDs are rejected inside the batch read.
             assigned = await repo.profiles.assign(id, profileIds as string[]);
-          } catch {
-            return json({ error: "invalid_membership" }, 400);
+          } catch (error) {
+            // D1 failures are not the caller's fault; they propagate as 503.
+            if (error instanceof InvalidMembershipError)
+              return json({ error: "invalid_membership" }, 400);
+            throw error;
           }
           if (assigned) events.publish();
           return json({ assigned }, assigned ? 200 : 409);
