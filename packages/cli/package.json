@@ -18,11 +18,14 @@
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/client": "2.4.0",
-    "ws": "8.23.1",
     "@modelcontextprotocol/server": "2.4.0",
-    "@toolyard/telemetry": "workspace:*"
+    "@toolyard/telemetry": "workspace:*",
+    "ws": "8.23.1"
   },
   "bin": {
     "toolyard": "dist/main.js"
+  },
+  "optionalDependencies": {
+    "@napi-rs/keyring": "2.1.3"
   }
 }

@@ -63,3 +63,34 @@ it("stores private credentials atomically and rejects symlinks or world-readable
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it("binds saved agent credentials to their gateway and rejects legacy unbound files", async () => {
+  const { savedAgentKey } = await import("../packages/cli/src/storage");
+  const key = `ty_test_${"a".repeat(43)}`;
+  expect(
+    savedAgentKey(
+      { key, origin: "https://gateway.example" },
+      "https://gateway.example",
+    ),
+  ).toBe(key);
+  for (const value of [{ key }, { key, origin: "https://other.example" }, null])
+    expect(() => savedAgentKey(value, "https://gateway.example")).toThrow();
+});
+it("uses the native store without touching files and never silently downgrades", async () => {
+  const { credentialStorage } = await import("../packages/cli/src/storage");
+  let saved: string | null = null;
+  const storage = credentialStorage(undefined, async () => ({
+    getPassword: async () => saved,
+    setPassword: async (value) => {
+      saved = value;
+    },
+  }));
+  await expect(storage.read("agent", "unused")).rejects.toThrow("not found");
+  await storage.write("agent", "unused", { synthetic: true });
+  expect(await storage.read("agent", "unused")).toEqual({ synthetic: true });
+  const locked = credentialStorage(undefined, async () => {
+    throw new Error("locked");
+  });
+  await expect(locked.write("agent", "unused", {})).rejects.toThrow("locked");
+  expect(() => credentialStorage("unknown")).toThrow();
+});

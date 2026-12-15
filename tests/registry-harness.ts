@@ -38,6 +38,7 @@ export async function registryHarness(
     approvals?: boolean;
     audit?: boolean;
     approvalTtlMs?: number;
+    approvalHoldMs?: number;
     origin?: string;
     dashboard?: boolean;
   } = {},
@@ -229,6 +230,10 @@ export async function registryHarness(
           manifest: gateway,
           env: {
             DB,
+            APPROVAL_HOLD_MS: {
+              type: "text" as const,
+              value: String(options.approvalHoldMs ?? 0),
+            },
             PUBLIC_ORIGIN: {
               type: "text" as const,
               value: options.origin ?? GATEWAY_ORIGIN,
@@ -323,6 +328,10 @@ export async function registryHarness(
           },
           env: {
             DB,
+            APPROVAL_HOLD_MS: {
+              type: "text" as const,
+              value: String(options.approvalHoldMs ?? 0),
+            },
             PUBLIC_ORIGIN: {
               type: "text" as const,
               value: options.origin ?? GATEWAY_ORIGIN,
