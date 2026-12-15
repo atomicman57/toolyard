@@ -16,6 +16,12 @@ it("packs a standalone versioned CLI and runs it without workspace modules", asy
     ) as { name: string; version: string; dependencies?: unknown };
     expect(manifest).toMatchObject({ name: "toolyard", version: "0.1.0" });
     expect(manifest.dependencies).toBeUndefined();
+    const notices = await readFile(
+      join(dir, "package/THIRD_PARTY_LICENSES.txt"),
+      "utf8",
+    );
+    expect(notices).toContain("@modelcontextprotocol/client@");
+    expect(notices).toContain("ws@");
     const cli = join(dir, "package/dist/main.js");
     expect(
       (
