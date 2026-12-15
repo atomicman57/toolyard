@@ -23,11 +23,11 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
     "@cloudflare/workers-types": "5.20261210.1",
-    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/client": "2.5.0",
     "@modelcontextprotocol/conformance": "0.1.16",
     "@playwright/test": "1.66.0",
     "@simplewebauthn/browser": "14.2.0",
-    "@types/node": "24.10.1",
+    "@types/node": "24.19.5",
     "@vitest/coverage-v8": "5.1.2",
     "chrome-launcher": "1.2.3",
     "drizzle-kit": "0.31.11",
