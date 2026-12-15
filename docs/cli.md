@@ -1,8 +1,10 @@
 # CLI and client configuration
 
-Build with `pnpm build`, then use `node packages/cli/dist/main.js` from the checkout
-(or link the package locally to install the `toolyard` command). No package has been
-published. Commands never deploy, provision resources or invoke an LLM.
+Run `pnpm pack:cli`, then `npm install --global ./artifacts/toolyard-0.1.0.tgz` to get
+the `toolyard` command. The archive is standalone: `packages/cli/dist` alone is not
+runnable, because it imports workspace packages that ship as TypeScript. No package has
+been published, and packing never publishes it. `toolyard --version`
+checks its version and `--help` lists commands. Commands never deploy, provision resources or invoke an LLM.
 
 ```sh
 toolyard login https://gateway.example < owner-token.txt
@@ -14,7 +16,8 @@ toolyard connect --origin https://gateway.example --device DEVICE_ID --token-fil
 toolyard audit verify audit-rows.json WORKSPACE_ID
 ```
 
-Login verifies the owner credential before saving it. Agent issue/rotate saves the
+Login verifies the owner credential before saving it. It and the other owner commands
+need `/admin` to be reachable; see [deployment](deployment.md#reaching-admin-from-the-cli). Agent issue/rotate saves the
 one-time key privately rather than printing it. Profiles still need to be assigned
 through the owner API or dashboard. Revocation takes effect on the next request.
 The default credential backend is the native OS store through `@napi-rs/keyring`

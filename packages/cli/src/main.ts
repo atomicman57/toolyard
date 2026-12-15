@@ -61,6 +61,20 @@ async function admin(path: string, method = "GET", body?: unknown) {
     : ((await response.json()) as unknown);
 }
 async function main() {
+  if (command === "--version") {
+    // One level up from src/, dist/ and the packed archive alike.
+    const manifest = JSON.parse(
+      await readFile(new URL("../package.json", import.meta.url), "utf8"),
+    ) as { version: string };
+    console.log(manifest.version);
+    return;
+  }
+  if (command === "--help") {
+    console.log(
+      "toolyard login | config <client> | servers | agents | connect | stdio | audit verify\nUse --credential-storage file only for an explicit private-file fallback.",
+    );
+    return;
+  }
   if (command === "config") {
     const origin = argument("--origin") ?? (await auth()).origin;
     process.stdout.write(clientConfig(args[0] ?? "", origin));

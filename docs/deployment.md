@@ -7,7 +7,7 @@ private deployment config. The default entry responds 503 with no-store.
 
 Before enabling a preview, the operator must create D1, an OAuth KV namespace,
 `toolyard-events` and its DLQ, and apply all D1 migrations in order. Keep the
-Durable Object migration tags intact. Configure REGISTRY, APPROVALS and all four
+Durable Object migration tags intact. Configure REGISTRY, APPROVALS, CONNECTORS and all four
 rate-limit bindings. Provision exactly one workspace through trusted database
 administration, using a non-personal opaque ID. Set WORKSPACE_ID to that ID and
 PUBLIC_ORIGIN to the canonical HTTPS origin (no trailing slash). Worker secrets:
@@ -43,3 +43,60 @@ limitation in ADR-0003 are release blockers until explicitly verified/accepted.
 
 Local tests set synthetic keys and in-process bindings. No fixture verifier,
 synthetic DNS route or mock upstream is imported by the production entry.
+
+## Operator command sequence (not executed by builds or tests)
+
+Keep private configuration files outside tracked source. The following commands
+illustrate the order after the operator has deliberately chosen a restricted
+preview project and supplied its real resource IDs; they are not a runnable
+zero-configuration deployment script.
+
+```sh
+# Local build/packaging, safe without cloud credentials:
+pnpm --filter @toolyard/dashboard build:worker
+pnpm exec wrangler deploy --dry-run --config deployment/gateway.preview.jsonc
+pnpm exec wrangler deploy --dry-run --config deployment/dashboard.preview.jsonc
+
+# Operator-only cloud operations, after provisioning separate preview resources:
+pnpm exec wrangler d1 migrations apply toolyard --remote --config deployment/gateway.preview.jsonc
+pnpm exec wrangler secret put VAULT_KEYS --config deployment/gateway.preview.jsonc
+pnpm exec wrangler secret put OWNER_TOKEN_SHA256 --config deployment/gateway.preview.jsonc
+pnpm exec wrangler secret put GATEWAY_ADMIN_TOKEN --config deployment/dashboard.preview.jsonc
+pnpm exec wrangler deploy --config deployment/gateway.preview.jsonc
+pnpm exec wrangler deploy --config deployment/dashboard.preview.jsonc
+```
+
+Do not execute the second group until deployment is authorized. Set PUBLIC_ORIGIN,
+WORKSPACE_ID and VAULT_CURRENT_VERSION in the private configuration. Provision the
+workspace through trusted database administration before enabling requests. The
+D1 row is `workspaces(id, name)`; use an opaque non-personal ID. Deployment does not
+create a profile or grant any agent access by default. Owner sign-in bootstrap and
+passkey enrollment are described in [console setup](dashboard.md).
+
+Route the public MCP/OAuth/owner endpoints through the console to the gateway,
+with the same canonical origin for both, and route connector WebSocket upgrades
+directly. The console reaches `/admin` over its service binding, and its public
+catch-all refuses that path. Confirm cookies, RP and forwarded-host behavior on
+that preview before exposure. See the [release checklist](release-checklist.md).
+
+### Reaching `/admin` from the CLI
+
+`toolyard login`, `servers` and `agents` call `/admin` on the canonical origin, and the
+gateway answers 421 on any other hostname, so a second private hostname does not work.
+To use them, send only that path to the gateway and restrict who can reach it:
+
+1. Add a Worker route for `<canonical host>/admin*` to the gateway. It is more specific
+   than the console's route, so it wins for that path alone.
+2. Before adding it, restrict the path to the operator's network: either a WAF custom
+   rule that blocks `/admin*` unless the source IP is on your list, or a Cloudflare
+   Access application on the path whose only policy is Bypass for those IP ranges.
+
+Do not use an Access login or service-token policy there. The CLI cannot complete a
+browser login or send `CF-Access-*` headers, and it refuses redirects, so it would fail.
+The network rule is an extra layer: the owner bearer is still required on every call.
+Check from another network that the path is blocked. If you don't need the CLI's owner
+commands, leave the route out; the console covers the same work, and `toolyard stdio`,
+`connect` and `config --origin` never call `/admin`.
+
+The prepared demo-only workflow requires an explicit main-branch dispatch and
+operator-configured guards; no automatic cloud mutation runs on PRs or pushes.

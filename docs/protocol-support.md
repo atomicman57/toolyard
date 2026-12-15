@@ -1,4 +1,4 @@
-# Protocol support under development
+# Protocol support: v0.1.0 candidate
 
 The gateway factory uses Hono and `agents/mcp/server`'s stateless
 `createMcpHandler`. API-key authentication runs before every MCP request. Browser
@@ -6,14 +6,14 @@ Origin validation remains in the Agents handler; private zero-TTL list hints and
 HTTP `Cache-Control: no-store` prevent sharing agent-specific catalogs.
 
 Naming, fingerprints and policy come from `@toolyard/core`
-([ADR-0004](adr/0004-core-semantics.md)). The default Worker entry returns 503 until
-OAuth, approvals and the egress adapter are composed. Downstream servers use HTTP
-with no authentication, a bearer or a custom header.
-It lists/calls through the official SDK client, decrypting the downstream credential
-from the vault in memory, with no agent-token or client-metadata passthrough.
-Approval decisions remain hidden/fail closed pending owner issue
-[#4](https://github.com/atomicman57/toolyard/issues/4). Agents authenticate with an
-API key or [OAuth 2.1](oauth.md).
+([ADR-0004](adr/0004-core-semantics.md)). The production entry composes core,
+OAuth, approvals, vault, pinned egress, audit and connector routing. It remains
+503/no-store unless both explicit enable gates and all required configuration are
+present. See [deployment](deployment.md). Downstreams support none/bearer/header/
+OAuth HTTP and allowlisted stdio through the outbound connector. Agent keys and
+[OAuth 2.1](oauth.md) are separate from downstream credentials. Approval-required
+tools are visible when policy permits; calls hold briefly or return structured
+pending, and an exact approved retry executes once. Owner APIs list and decide.
 
 ## Executed checks
 
@@ -22,15 +22,15 @@ in CI. The integration bundles actual gateway and fake downstream code into two
 local workerd Workers with ephemeral D1 and a service binding. No live provider or
 Cloudflare account is used. Test keys and downstream credentials are fake.
 
-| Path                                      | Verification                                                                                          |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Agent SDK auto negotiation (2026-07-28)   | Sorted prefixed tools/list, private zero-TTL hint, tools/call                                         |
-| Agent SDK legacy negotiation (2025-11-25) | Same list/call through stateless legacy compatibility                                                 |
-| API keys                                  | Missing/malformed/unknown/other-workspace keys rejected; revocation affects next request              |
-| OAuth 2.1                                 | SDK client discovery, registration, metadata documents, PKCE, rotation, revocation and consent        |
-| Isolation                                 | Concurrent allowed/denied agents retain distinct request state; guessed/denied tools return not found |
-| Credential boundary                       | Fake downstream accepts only its own bearer; failure responses contain neither credential             |
-| Default Worker                            | 503 until a real core implementation is composed                                                      |
+| Path                                      | Verification                                                                                                              |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Agent SDK auto negotiation (2026-07-28)   | Sorted prefixed tools/list, private zero-TTL hint, tools/call                                                             |
+| Agent SDK legacy negotiation (2025-11-25) | Same list/call through stateless legacy compatibility                                                                     |
+| API keys                                  | Missing/malformed/unknown/other-workspace keys rejected; revocation affects next request                                  |
+| OAuth 2.1                                 | SDK client discovery, registration, metadata documents, PKCE, rotation, revocation and consent                            |
+| Isolation                                 | Concurrent allowed/denied agents retain distinct request state; guessed/denied tools return not found                     |
+| Credential boundary                       | Fake downstream accepts only its own bearer; failure responses contain neither credential                                 |
+| Production entry                          | Actual Wrangler bundle checked in local workerd; missing configuration fails 503; configured SDK/metadata/owner paths run |
 
 ## Conformance baseline
 
@@ -55,7 +55,7 @@ Initialization, ping, tools-list and DNS-rebinding checks have no expected-failu
 exemption. Results are written under `coverage/conformance` and uploaded with the
 existing CI coverage artifact. The SDK list/call tests are mandatory even where
 reference-fixture call scenarios are pinned. Connector/stdio, subscriptions,
-approvals, audit and platform limits arrive separately. The runner authenticates with
+approvals, audit and platform limits have additional local SDK/Worker/browser tests. The runner authenticates with
 an API key; OAuth is tested with the official SDK client instead.
 
 ## Version decision

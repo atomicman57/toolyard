@@ -75,3 +75,15 @@ run the live framing checks on the owner's preview. Record benchmark p50/p95
 versus direct upstream with runtime, region, protocol and sample count in a
 committed report. These remote measurements and recording have not been run;
 there are no deployment performance numbers or live-demo claims in this repo.
+
+## Prepared deployment workflow
+
+The manual-only `.github/workflows/deploy-demo.yml` is inert on pushes and PRs.
+It accepts only a dispatch on main, the explicit confirmation phrase and a
+DEMO_DEPLOY_APPROVED repository variable. Configure required reviewers on its
+`demo-preview` environment before use. Supply only a demo-account-scoped API token
+and account ID, plus DEMO_PUBLIC_ORIGIN and DEMO_D1_ID variables. Provision/migrate
+resources and set the demo vault secret manually first. The render script refuses
+owner/custom origins and placeholder database IDs. Visitors remain disabled by
+default even on an authorized dispatch. This workflow has not been invoked, and
+no environment, token, resource or deployment has been configured here.

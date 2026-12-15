@@ -135,7 +135,7 @@ export async function withClientTransport<T>(
   validate: (value: unknown) => void = () => {},
 ): Promise<T> {
   const client = new Client(
-    { name: "toolyard-proxy", version: "0.0.0" },
+    { name: "toolyard-proxy", version: "0.1.0" },
     { versionNegotiation: { mode: "auto" } },
   );
   async function safe<R>(operation: () => Promise<R>): Promise<R> {

@@ -4,7 +4,7 @@ let description = "Fake echo";
 const legacyListeners = new Set<ReadableStreamDefaultController<Uint8Array>>();
 const handler = createMcpHandler(() => {
   const server = new Server(
-    { name: "toolyard-fake", version: "0.0.0" },
+    { name: "toolyard-fake", version: "0.1.0" },
     { capabilities: { tools: { listChanged: true } } },
   );
   server.setRequestHandler("tools/list", async () => ({
@@ -47,7 +47,7 @@ const handler = createMcpHandler(() => {
 });
 const excessive = createMcpHandler(() => {
   const server = new Server(
-    { name: "oversized-fake", version: "0.0.0" },
+    { name: "oversized-fake", version: "0.1.0" },
     { capabilities: { tools: {} } },
   );
   server.setRequestHandler("tools/list", async () => ({
@@ -60,7 +60,7 @@ const excessive = createMcpHandler(() => {
 });
 const largeResult = createMcpHandler(() => {
   const server = new Server(
-    { name: "large-fake", version: "0.0.0" },
+    { name: "large-fake", version: "0.1.0" },
     { capabilities: { tools: {} } },
   );
   server.setRequestHandler("tools/list", async () => ({
@@ -158,7 +158,7 @@ export default {
 
 const invalidOutput = createMcpHandler(() => {
   const server = new Server(
-    { name: "invalid-output", version: "0.0.0" },
+    { name: "invalid-output", version: "0.1.0" },
     { capabilities: { tools: {} } },
   );
   server.setRequestHandler("tools/list", async () => ({

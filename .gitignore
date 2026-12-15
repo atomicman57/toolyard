@@ -13,3 +13,7 @@ coverage/
 .DS_Store
 
 /apps/dashboard/next-env.d.ts
+
+/artifacts/
+
+/apps/gateway/wrangler.preview.generated.jsonc
