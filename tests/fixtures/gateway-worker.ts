@@ -4,6 +4,7 @@ import {
 } from "../../apps/gateway/src/app";
 import production from "../../apps/gateway/src/index";
 import { workspaceScope } from "../../packages/db/src/index";
+import { syntheticEgress } from "./egress";
 import { fingerprint } from "./registry-core";
 
 interface Bindings extends GatewayBindings {
@@ -68,10 +69,13 @@ export default {
               ["encrypt", "decrypt"],
             ),
         },
-        egress: {
-          resolve: async () => ["93.184.216.34"],
-          fetch: (request) => env.DOWNSTREAM.fetch(request),
-        },
+        // Only the registry harness's upstream answers the fixture's DNS route.
+        egress: env.REGISTRY
+          ? syntheticEgress(env.DOWNSTREAM)
+          : {
+              resolve: async () => ["93.184.216.34"],
+              fetch: (request) => env.DOWNSTREAM.fetch(request),
+            },
       });
     // `x-test-limited: CLIENT_LIMITER,AUTH_LIMITER` exhausts the named budgets.
     const exhausted = new Set(

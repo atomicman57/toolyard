@@ -761,3 +761,51 @@ describe("migration 0003 on a populated database", () => {
     }
   });
 });
+
+describe("revoked agents", () => {
+  const seed = (repo: ReturnType<typeof repositories>, id: string) =>
+    repo.agents.create({
+      id,
+      name: "Synthetic",
+      keyHash: Array.from(id, (char) => char.charCodeAt(0).toString(16))
+        .join("")
+        .padStart(64, "0")
+        .slice(-64),
+      keyPrefix: "ty_live_purg",
+      createdAt: 1,
+    });
+  it("drops profile grants with the revocation, but not with a rotation", async () => {
+    await seed(a, "grants");
+    await a.profiles.create("purge-profile", "Purge profile");
+    await a.profiles.assign("grants", ["purge-profile"]);
+    expect(
+      await a.agents.rotate(
+        "grants",
+        { keyHash: "e".repeat(64), keyPrefix: "ty_live_next" },
+        2,
+      ),
+    ).toBe(true);
+    expect(await a.profiles.memberships("grants")).toEqual(["purge-profile"]);
+    expect(await a.agents.revoke("grants", 3)).toBe(true);
+    expect(await a.profiles.memberships("grants")).toEqual([]);
+    expect((await a.agents.events("grants")).map(({ event }) => event)).toEqual(
+      ["issued", "rotated", "revoked"],
+    );
+    await a.profiles.remove("purge-profile");
+  });
+  it("purges in bounded batches, oldest first, within one workspace", async () => {
+    for (const id of ["p1", "p2", "p3"]) {
+      await seed(a, id);
+      await a.agents.revoke(id, Number(id.slice(1)) - 10);
+    }
+    await seed(b, "p1");
+    await b.agents.revoke("p1", -9);
+    expect(await a.agents.purgeRevoked(-7, 2)).toBe(2);
+    expect(await a.agents.get("p1")).toBeUndefined();
+    expect(await a.agents.get("p2")).toBeUndefined();
+    expect(await a.agents.get("p3")).toBeDefined();
+    expect(await a.agents.purgeRevoked(-7, 2)).toBe(1);
+    expect(await a.agents.purgeRevoked(-7, 2)).toBe(0);
+    expect(await b.agents.get("p1")).toBeDefined();
+  });
+});

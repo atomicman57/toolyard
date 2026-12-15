@@ -33,6 +33,10 @@ export interface RegistryRuntime {
 /** Raised for malformed admin input; mapped to 400 rather than 503. */
 class InvalidRequest extends Error {}
 const FINGERPRINT = /^[a-f0-9]{64}$/;
+/** Revoked agents, with their key audit trail, are kept this long for review. */
+export const REVOKED_AGENT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+/** Rows removed per maintenance run; a larger backlog drains over later runs. */
+const REVOKED_AGENT_PURGE_BATCH = 100;
 interface Listener {
   readonly controller: ReadableStreamDefaultController<Uint8Array>;
   readonly agent: string;
@@ -99,6 +103,18 @@ export class RegistryCoordinator {
       /* Disconnected consumer. */
     }
   }
+  /** The consumer went away: discard its undelivered frames at once. close() would
+   * keep them queued for a reader that will never come back.
+   */
+  private abandon(listener: Listener) {
+    this.listeners.delete(listener);
+    clearTimeout(listener.timer);
+    try {
+      listener.controller.error(new Error("stream_disconnected"));
+    } catch {
+      /* Already closed. */
+    }
+  }
   /** Coalesces bursts (bulk approvals, resyncs) into one invalidation per window. */
   private publish() {
     if (this.publishTimer !== undefined) return;
@@ -144,6 +160,33 @@ export class RegistryCoordinator {
       } catch {
         this.close(listener);
       }
+    }
+  }
+  /** Drops everything held for revoked agents: streams still open here (for
+   * example after a revocation that failed between D1 and the disconnect) and
+   * rows past their retention. Failures are logged and retried next run, since
+   * cleanup must never stop the upstream health probes it runs beside.
+   */
+  private async cleanRevokedAgents(): Promise<void> {
+    const repo = this.repo();
+    try {
+      const listening = [...this.listeners];
+      const active = await repo.agents.active(
+        listening.map((listener) => listener.agent),
+      );
+      for (const listener of listening)
+        if (!active.has(listener.agent)) this.close(listener);
+      await repo.agents.purgeRevoked(
+        Date.now() - REVOKED_AGENT_RETENTION_MS,
+        REVOKED_AGENT_PURGE_BATCH,
+      );
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "registry.agents.cleanup_failed",
+          error: error instanceof Error ? error.message : "unknown",
+        }),
+      );
     }
   }
   private async connect<T>(
@@ -359,7 +402,7 @@ export class RegistryCoordinator {
           },
           { highWaterMark: 16 },
         );
-        request.signal.addEventListener("abort", () => this.close(listener), {
+        request.signal.addEventListener("abort", () => this.abandon(listener), {
           once: true,
         });
         return new Response(stream, {
@@ -505,6 +548,7 @@ export class RegistryCoordinator {
           }
         }
         if (segments[0] === "health" && request.method === "POST") {
+          await this.cleanRevokedAgents();
           for (const server of await repo.servers.list())
             if (server.enabled) {
               try {

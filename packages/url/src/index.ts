@@ -12,7 +12,7 @@ export function publicAddress(value: string): boolean {
 }
 export function outboundUrl(value: string): URL {
   const url = new URL(value);
-  const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  const host = url.hostname.replace(/^\[|\]$/g, "");
   if (
     url.protocol !== "https:" ||
     url.hostname.endsWith(".") ||
