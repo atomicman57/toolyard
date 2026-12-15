@@ -1,12 +1,22 @@
 import { registryRepositories } from "./registry";
 
-export type { CatalogDefinition, CatalogRow } from "./registry";
+export type { CatalogDefinition, CatalogRow, ServerHealth } from "./registry";
+export { TOOL_VERSION_HISTORY } from "./registry";
 
 import type { D1Database } from "@cloudflare/workers-types";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import { agents, secrets, servers, workspaces } from "./schema";
-import { validServerUrl } from "./url";
+import {
+  agents,
+  secrets,
+  serverHealth,
+  servers,
+  toolCatalog,
+  workspaces,
+} from "./schema";
+import { sameOrigin, validServerUrl } from "./url";
+
+export { sameOrigin } from "./url";
 
 const issuedScopes = new WeakSet<WorkspaceScope>();
 const scopeBrand: unique symbol = Symbol("WorkspaceScope");
@@ -99,6 +109,26 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
             .where(and(eq(agents.workspaceId, workspaceId), eq(agents.id, id)))
             .get(),
         ),
+      /** Agents that exist and are not revoked, among `ids`, in one read. */
+      active: (ids: readonly string[]): Promise<Set<string>> =>
+        read(async () =>
+          ids.length
+            ? new Set(
+                (
+                  await db
+                    .select({ id: agents.id })
+                    .from(agents)
+                    .where(
+                      and(
+                        eq(agents.workspaceId, workspaceId),
+                        inArray(agents.id, [...new Set(ids)]),
+                        isNull(agents.revokedAt),
+                      ),
+                    )
+                ).map(({ id }) => id),
+              )
+            : new Set<string>(),
+        ),
       create: (
         input: Omit<typeof agents.$inferInsert, "workspaceId">,
       ): Promise<void> =>
@@ -139,6 +169,14 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
             throw new RepositoryError("write_failed");
           await db.insert(servers).values({ ...input, workspaceId });
         }),
+      /** Writes only the supplied fields. The URL being written is validated, and so
+       * is the stored URL when this update enables the server; renaming or disabling
+       * a legacy row with an unsafe URL stays possible so it can be taken offline.
+       * Any URL change clears the server's catalog and health in the same batch, and
+       * a change of origin also deletes its secrets, so a credential issued for one
+       * host is never sent to another. The write is a compare-and-swap on the URL
+       * read here: a concurrent endpoint change makes it return false.
+       */
       update: (
         id: string,
         input: Partial<Omit<NewServer, "id" | "createdAt">>,
@@ -150,37 +188,83 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
             .where(serverWhere(id))
             .get();
           if (!current) return false;
-          const next = { ...current, ...input };
-          if (next.url != null && !validServerUrl(next.url))
+          const url = input.url !== undefined ? input.url : current.url;
+          if (
+            (input.url !== undefined || input.enabled === true) &&
+            url != null &&
+            !validServerUrl(url)
+          )
             throw new RepositoryError("write_failed");
-          return (
-            (
-              await db
-                .update(servers)
-                .set({
-                  slug: next.slug,
-                  displayName: next.displayName,
-                  transport: next.transport,
-                  url: next.url,
-                  connectorId: next.connectorId,
-                  authKind: next.authKind,
-                  enabled: next.enabled,
-                })
-                .where(serverWhere(id))
-                .returning({ id: servers.id })
-            ).length === 1
+          const changes = Object.fromEntries(
+            Object.entries(input).filter(([, value]) => value !== undefined),
+          ) as typeof input;
+          if (!Object.keys(changes).length) return true;
+          const unchanged = and(
+            serverWhere(id),
+            current.url === null
+              ? isNull(servers.url)
+              : eq(servers.url, current.url),
           );
+          const update = db
+            .update(servers)
+            .set(changes)
+            .where(unchanged)
+            .returning({ id: servers.id });
+          if (input.url === undefined || input.url === current.url)
+            return (await update).length === 1;
+          // Dependent rows go only if the guarded update landed on this URL.
+          const moved = sql`exists (select 1 from ${servers} where ${servers.workspaceId} = ${workspaceId} and ${servers.id} = ${id} and ${servers.url} is ${url})`;
+          const [updated] = await db.batch([
+            update,
+            db
+              .delete(toolCatalog)
+              .where(
+                and(
+                  eq(toolCatalog.workspaceId, workspaceId),
+                  eq(toolCatalog.serverId, id),
+                  moved,
+                ),
+              ),
+            db
+              .delete(serverHealth)
+              .where(
+                and(
+                  eq(serverHealth.workspaceId, workspaceId),
+                  eq(serverHealth.serverId, id),
+                  moved,
+                ),
+              ),
+            ...(sameOrigin(current.url, url)
+              ? []
+              : [
+                  db
+                    .delete(secrets)
+                    .where(
+                      and(
+                        eq(secrets.workspaceId, workspaceId),
+                        eq(secrets.serverId, id),
+                        moved,
+                      ),
+                    ),
+                ]),
+          ]);
+          return updated.length === 1;
         }),
+      /** Enabling validates the stored URL; disabling never does, so an unsafe
+       * legacy row can always be switched off.
+       */
       setEnabled: (id: string, enabled: boolean): Promise<boolean> =>
         write(async () => {
-          const current = await db
-            .select()
-            .from(servers)
-            .where(serverWhere(id))
-            .get();
-          if (!current) return false;
-          if (current.url != null && !validServerUrl(current.url))
-            throw new RepositoryError("write_failed");
+          if (enabled) {
+            const current = await db
+              .select({ url: servers.url })
+              .from(servers)
+              .where(serverWhere(id))
+              .get();
+            if (!current) return false;
+            if (current.url != null && !validServerUrl(current.url))
+              throw new RepositoryError("write_failed");
+          }
           return (
             (
               await db
@@ -237,7 +321,11 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
                 .returning({ field: secrets.field })
             ).length === 1,
         ),
-      /** Compare-and-swap prevents a rotation racing a credential refresh from overwriting it. */
+      /** Compare-and-swap prevents a rotation racing a credential refresh from overwriting it.
+       * `next.keyVersion` may equal the previous version: re-wrapping under the same
+       * KEK with a fresh IV is allowed (for example to repair a row). Only a
+       * downgrade to an older KEK is rejected.
+       */
       rewrap: (
         serverId: string,
         field: string,

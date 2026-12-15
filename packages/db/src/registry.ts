@@ -9,8 +9,17 @@ export interface CatalogRow extends CatalogDefinition {
   readonly serverId: string;
   readonly approvedFingerprint: string | null;
   readonly approvedDefinition: string | null;
-  readonly present: number;
 }
+export interface ServerHealth {
+  readonly serverId: string;
+  readonly failures: number;
+  readonly status: "up" | "degraded" | "down";
+  readonly openUntil: number;
+}
+/** Observed definitions kept per tool, newest first. The approved baseline lives
+ * in tool_catalog.approved_definition, so pruning history never loses it.
+ */
+export const TOOL_VERSION_HISTORY = 16;
 /** Internal helper; callers obtain this only through the authenticated scope factory.
  * RegistryCoordinator is the sole writer for each workspace. D1 batch commits
  * each snapshot atomically; approvals compare the exact observed fingerprint.
@@ -21,7 +30,7 @@ export function registryRepositories(db: D1Database, workspace: string) {
   return {
     async list(serverId?: string): Promise<CatalogRow[]> {
       const result = await statement(
-        `SELECT server_id AS serverId, name, fingerprint, definition, approved_fingerprint AS approvedFingerprint, approved_definition AS approvedDefinition, present FROM tool_catalog WHERE workspace_id = ? ${serverId ? "AND server_id = ?" : ""} ORDER BY server_id, name`,
+        `SELECT server_id AS serverId, name, fingerprint, definition, approved_fingerprint AS approvedFingerprint, approved_definition AS approvedDefinition FROM tool_catalog WHERE workspace_id = ? ${serverId ? "AND server_id = ?" : ""} ORDER BY server_id, name`,
         workspace,
         ...(serverId ? [serverId] : []),
       ).all<CatalogRow>();
@@ -75,10 +84,26 @@ export function registryRepositories(db: D1Database, workspace: string) {
         );
         commands.push(
           statement(
-            `INSERT INTO tool_catalog (workspace_id,server_id,name,fingerprint,definition,present) VALUES (?,?,?,?,?,1)
+            `DELETE FROM tool_versions WHERE workspace_id = ? AND server_id = ? AND name = ? AND fingerprint NOT IN (
+              SELECT fingerprint FROM tool_versions WHERE workspace_id = ? AND server_id = ? AND name = ?
+              ORDER BY observed_at DESC, fingerprint LIMIT ${TOOL_VERSION_HISTORY})`,
+            workspace,
+            serverId,
+            tool.name,
+            workspace,
+            serverId,
+            tool.name,
+          ),
+        );
+        // A changed fingerprint drops approval. approved_definition keeps the last
+        // approved text as the review baseline; it is served only while the
+        // approved fingerprint still matches the current one.
+        commands.push(
+          statement(
+            `INSERT INTO tool_catalog (workspace_id,server_id,name,fingerprint,definition) VALUES (?,?,?,?,?)
           ON CONFLICT(workspace_id,server_id,name) DO UPDATE SET
-          approved_fingerprint = CASE WHEN tool_catalog.fingerprint = excluded.fingerprint AND tool_catalog.present = 1 THEN tool_catalog.approved_fingerprint ELSE NULL END,
-          fingerprint = excluded.fingerprint, definition = excluded.definition, present = 1`,
+          approved_fingerprint = CASE WHEN tool_catalog.fingerprint = excluded.fingerprint THEN tool_catalog.approved_fingerprint ELSE NULL END,
+          fingerprint = excluded.fingerprint, definition = excluded.definition`,
             workspace,
             serverId,
             tool.name,
@@ -103,7 +128,7 @@ export function registryRepositories(db: D1Database, workspace: string) {
       fingerprint: string,
     ): Promise<boolean> {
       const result = await statement(
-        "UPDATE tool_catalog SET approved_fingerprint = fingerprint, approved_definition = definition WHERE workspace_id = ? AND server_id = ? AND name = ? AND fingerprint = ? AND present = 1 AND approved_fingerprint IS NULL",
+        "UPDATE tool_catalog SET approved_fingerprint = fingerprint, approved_definition = definition WHERE workspace_id = ? AND server_id = ? AND name = ? AND fingerprint = ? AND approved_fingerprint IS NULL",
         workspace,
         serverId,
         name,
@@ -111,14 +136,35 @@ export function registryRepositories(db: D1Database, workspace: string) {
       ).run();
       return result.meta.changes === 1;
     },
-    async health(
-      serverId: string,
-    ): Promise<{ failures: number; status: string; openUntil: number } | null> {
+    async health(serverId: string): Promise<ServerHealth | null> {
       return statement(
-        "SELECT failures,status,open_until AS openUntil FROM server_health WHERE workspace_id=? AND server_id=?",
+        "SELECT server_id AS serverId,failures,status,open_until AS openUntil FROM server_health WHERE workspace_id=? AND server_id=?",
         workspace,
         serverId,
       ).first();
+    },
+    /** Every server's health in one read, for catalog assembly. */
+    async healthAll(): Promise<ServerHealth[]> {
+      return (
+        await statement(
+          "SELECT server_id AS serverId,failures,status,open_until AS openUntil FROM server_health WHERE workspace_id=?",
+          workspace,
+        ).all<ServerHealth>()
+      ).results;
+    },
+    /** Observed history for one tool, newest first (at most TOOL_VERSION_HISTORY). */
+    async versions(
+      serverId: string,
+      name: string,
+    ): Promise<Array<{ fingerprint: string; observedAt: number }>> {
+      return (
+        await statement(
+          "SELECT fingerprint, observed_at AS observedAt FROM tool_versions WHERE workspace_id=? AND server_id=? AND name=? ORDER BY observed_at DESC, fingerprint",
+          workspace,
+          serverId,
+          name,
+        ).all<{ fingerprint: string; observedAt: number }>()
+      ).results;
     },
     async failure(serverId: string, now: number): Promise<void> {
       await statement(

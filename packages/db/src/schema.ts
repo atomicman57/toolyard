@@ -150,7 +150,6 @@ export const toolCatalog = sqliteTable(
     definition: text("definition").notNull(),
     approvedFingerprint: text("approved_fingerprint"),
     approvedDefinition: text("approved_definition"),
-    present: integer("present").notNull().default(1),
   },
   (t) => [
     primaryKey({ columns: [t.workspaceId, t.serverId, t.name] }),
@@ -158,7 +157,6 @@ export const toolCatalog = sqliteTable(
       columns: [t.workspaceId, t.serverId],
       foreignColumns: [servers.workspaceId, servers.id],
     }).onDelete("cascade"),
-    check("catalog_presence", sql`${t.present} in (0,1)`),
   ],
 );
 export const serverHealth = sqliteTable(

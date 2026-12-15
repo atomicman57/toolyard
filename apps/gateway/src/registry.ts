@@ -4,11 +4,17 @@ import type {
   DurableObjectState,
 } from "@cloudflare/workers-types";
 import type { RegistryCore } from "@toolyard/core";
-import { repositories, type Server, workspaceScope } from "@toolyard/db";
 import {
-  type Downstream,
+  repositories,
+  type Server,
+  sameOrigin,
+  workspaceScope,
+} from "@toolyard/db";
+import {
+  DownstreamError,
   type PinnedEgress,
   publicTool,
+  type WatchableDownstream,
   withDownstream,
 } from "@toolyard/proxy";
 import { type Keyring, vault } from "@toolyard/vault";
@@ -23,6 +29,9 @@ export interface RegistryRuntime {
   readonly keyring: Keyring;
   readonly egress: PinnedEgress;
 }
+/** Raised for malformed admin input; mapped to 400 rather than 503. */
+class InvalidRequest extends Error {}
+const FINGERPRINT = /^[a-f0-9]{64}$/;
 interface Listener {
   readonly controller: ReadableStreamDefaultController<Uint8Array>;
   readonly agent: string;
@@ -38,7 +47,13 @@ export class RegistryCoordinator {
     protected readonly ctx: DurableObjectState,
     protected readonly env: RegistryBindings,
   ) {}
+  /** Stream caps: per workspace, and per agent so one agent can't take them all. */
+  protected readonly maxStreams: number = 128;
+  protected readonly maxStreamsPerAgent: number = 4;
+  /** Changes inside this window reach each listener as one list_changed frame. */
+  protected readonly publishDelayMs: number = 250;
   private queue: Promise<unknown> = Promise.resolve();
+  private publishTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly listeners = new Set<Listener>();
   private readonly watches = new Map<string, AbortController>();
   private readonly watchRetries = new Map<
@@ -74,22 +89,30 @@ export class RegistryCoordinator {
       /* Disconnected consumer. */
     }
   }
-  private async publish() {
+  /** Coalesces bursts (bulk approvals, resyncs) into one invalidation per window. */
+  private publish() {
+    if (this.publishTimer !== undefined) return;
+    this.publishTimer = setTimeout(() => {
+      this.publishTimer = undefined;
+      this.ctx.waitUntil(this.deliver());
+    }, this.publishDelayMs);
+  }
+  private async deliver() {
     // Notifications contain no names or definitions. Each agent refetches through
     // its current policy; revoked agents' streams are closed before delivery.
-    for (const listener of this.listeners) {
-      let agent: Awaited<
-        ReturnType<ReturnType<typeof repositories>["agents"]["get"]>
-      >;
-      try {
-        agent = await this.repo().agents.get(listener.agent);
-      } catch {
-        this.close(listener);
-        continue;
-      }
+    const listeners = [...this.listeners];
+    let active: Set<string>;
+    try {
+      active = await this.repo().agents.active(
+        listeners.map((listener) => listener.agent),
+      );
+    } catch {
+      active = new Set();
+    }
+    for (const listener of listeners) {
+      // A consumer that has not drained its backlog is closed, not buffered.
       if (
-        !agent ||
-        agent.revokedAt !== null ||
+        !active.has(listener.agent) ||
         (listener.controller.desiredSize ?? 0) <= 0
       ) {
         this.close(listener);
@@ -106,7 +129,7 @@ export class RegistryCoordinator {
   }
   private async connect<T>(
     server: Server,
-    action: (remote: Downstream) => Promise<T>,
+    action: (remote: WatchableDownstream) => Promise<T>,
     signal: AbortSignal,
   ): Promise<T> {
     if (
@@ -164,7 +187,7 @@ export class RegistryCoordinator {
         tools.map(async (tool) => {
           const definition = publicTool(tool);
           const fingerprint = await this.runtime().core.fingerprint(definition);
-          if (!/^[a-f0-9]{64}$/.test(fingerprint))
+          if (!FINGERPRINT.test(fingerprint))
             throw new Error("invalid_fingerprint");
           return {
             name: tool.name,
@@ -188,12 +211,17 @@ export class RegistryCoordinator {
             ),
         )
       )
-        await this.publish();
+        this.publish();
       return after;
-    } catch {
-      await repo.catalog.failure(server.id, Date.now());
-      if ((await repo.catalog.health(server.id))?.status === "down")
-        await this.publish();
+    } catch (error) {
+      // Only upstream transport/protocol failures count toward marking a server
+      // down. Local faults (credentials, vault, fingerprinting, quotas, D1) are
+      // not the server's health and must not open its circuit.
+      if (error instanceof DownstreamError) {
+        await repo.catalog.failure(server.id, Date.now());
+        if ((await repo.catalog.health(server.id))?.status === "down")
+          this.publish();
+      }
       throw new Error("sync_failed");
     }
   }
@@ -258,7 +286,11 @@ export class RegistryCoordinator {
         const agent = await this.repo().agents.get(body.agent);
         if (!agent || agent.revokedAt !== null)
           return new Response(null, { status: 401, headers });
-        if (this.listeners.size >= 128)
+        if (
+          this.listeners.size >= this.maxStreams ||
+          [...this.listeners].filter((item) => item.agent === agent.id)
+            .length >= this.maxStreamsPerAgent
+        )
           return new Response(null, { status: 429, headers });
         let listener: Listener;
         const stream = new ReadableStream<Uint8Array>(
@@ -304,7 +336,7 @@ export class RegistryCoordinator {
         if (request.method === "GET" && segments[0] === "tools")
           return Response.json(await repo.catalog.list(), { headers });
         if (request.method === "POST" && segments[0] === "servers" && !id) {
-          const body = (await request.json()) as Parameters<
+          const body = (await json(request)) as Parameters<
             typeof repo.servers.create
           >[0];
           if (
@@ -348,7 +380,7 @@ export class RegistryCoordinator {
           const server = await repo.servers.get(id);
           if (!server) return new Response(null, { status: 404, headers });
           if (request.method === "PATCH" && segments.length === 2) {
-            const body = (await request.json()) as {
+            const body = (await json(request)) as {
               displayName?: string;
               url?: string;
               enabled?: boolean;
@@ -367,6 +399,9 @@ export class RegistryCoordinator {
                 { error: "invalid_server" },
                 { status: 400, headers },
               );
+            // An endpoint change clears the catalog and health in the same batch,
+            // and a change of origin also deletes the stored credential, which
+            // must be re-entered for the new host (see servers.update).
             const updated = await repo.servers.update(id, {
               ...(body.displayName !== undefined
                 ? { displayName: body.displayName }
@@ -374,17 +409,23 @@ export class RegistryCoordinator {
               ...(body.url !== undefined ? { url: body.url } : {}),
               ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
             });
-            this.watches.get(id)?.abort();
-            // Endpoint changes must remove every approved definition immediately.
-            if (body.url !== undefined && body.url !== server.url)
-              await repo.catalog.sync(id, [], Date.now());
-            await this.publish();
-            return Response.json({ updated }, { headers });
+            this.stopWatch(id);
+            this.publish();
+            return Response.json(
+              {
+                updated,
+                credentialCleared:
+                  updated &&
+                  body.url !== undefined &&
+                  !sameOrigin(server.url, body.url),
+              },
+              { headers },
+            );
           }
           if (request.method === "DELETE") {
-            this.watches.get(id)?.abort();
+            this.stopWatch(id);
             await repo.servers.remove(id);
-            await this.publish();
+            this.publish();
             return new Response(null, { status: 204, headers });
           }
           if (request.method === "POST" && segments[2] === "sync") {
@@ -393,16 +434,22 @@ export class RegistryCoordinator {
             return Response.json(tools, { headers });
           }
           if (request.method === "POST" && segments[2] === "approve") {
-            const body = (await request.json()) as {
-              name: string;
-              fingerprint: string;
-            };
+            const body = (await json(request)) as {
+              name?: unknown;
+              fingerprint?: unknown;
+            } | null;
+            if (
+              typeof body?.name !== "string" ||
+              typeof body.fingerprint !== "string" ||
+              !FINGERPRINT.test(body.fingerprint)
+            )
+              throw new InvalidRequest();
             const approved = await repo.catalog.approve(
               id,
               body.name,
               body.fingerprint,
             );
-            if (approved) await this.publish();
+            if (approved) this.publish();
             return Response.json(
               { approved },
               { status: approved ? 200 : 409, headers },
@@ -423,24 +470,51 @@ export class RegistryCoordinator {
         }
         return new Response(null, { status: 404, headers });
       });
-    } catch {
+    } catch (error) {
+      // Malformed JSON, %-encoding or fields are the caller's fault, not ours.
+      if (error instanceof InvalidRequest || error instanceof URIError)
+        return Response.json(
+          { error: "invalid_request" },
+          { status: 400, headers },
+        );
       return Response.json(
         { error: "registry_unavailable" },
         { status: 503, headers },
       );
     }
   }
-}
-export async function maintainRegistry(env: RegistryBindings): Promise<void> {
-  for (const workspace of (env.MAINTENANCE_WORKSPACES ?? "")
-    .split(",")
-    .filter(Boolean)) {
-    const scope = workspaceScope(workspace);
-    const response = await env.REGISTRY.get(
-      env.REGISTRY.idFromName(scope.workspaceId),
-    ).fetch("https://registry/health", { method: "POST" });
-    if (!response.ok) throw new Error("Registry maintenance unavailable");
+  private stopWatch(id: string) {
+    this.watches.get(id)?.abort();
+    this.watchRetries.delete(id);
   }
+}
+async function json(request: Request): Promise<unknown> {
+  try {
+    return await request.json();
+  } catch {
+    throw new InvalidRequest();
+  }
+}
+/** Probes every listed workspace, even when some fail, then reports failures. */
+export async function maintainRegistry(env: RegistryBindings): Promise<void> {
+  const results = await Promise.allSettled(
+    (env.MAINTENANCE_WORKSPACES ?? "")
+      .split(",")
+      .filter(Boolean)
+      .map(async (workspace) => {
+        const scope = workspaceScope(workspace);
+        const response = await env.REGISTRY.get(
+          env.REGISTRY.idFromName(scope.workspaceId),
+        ).fetch("https://registry/health", { method: "POST" });
+        if (!response.ok) throw new Error(`Registry maintenance ${workspace}`);
+      }),
+  );
+  const failed = results.filter((result) => result.status === "rejected");
+  if (failed.length)
+    throw new AggregateError(
+      failed.map((result) => result.reason),
+      `Registry maintenance failed for ${failed.length} workspace(s)`,
+    );
 }
 
 /** Normalize Workers' published types at the standard Fetch API boundary. */

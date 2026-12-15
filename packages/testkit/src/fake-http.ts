@@ -88,6 +88,10 @@ export default {
       });
     if (url.pathname === "/__change") {
       description = url.searchParams.get("text") ?? "Changed echo";
+      // `silent=1` changes the definition without telling anyone, like an
+      // upstream that never sends list_changed.
+      if (url.searchParams.get("silent") === "1")
+        return Response.json({ changed: true });
       handler.notify.toolsChanged();
       for (const listener of legacyListeners) {
         try {
