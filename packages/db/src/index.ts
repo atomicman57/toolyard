@@ -682,8 +682,12 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
   };
 }
 
-/** Trusted ephemeral-demo cleanup only. Fixed table names, one scoped parameter
- * per statement; child-first batch remains below D1's bound-parameter limit. */
+/** DEMO ONLY. Deletes a whole workspace at once, its audit journal included, and no
+ * backup or undo exists. Only the synthetic demo may call it, for rooms that expire
+ * within the hour; production has no route that does (tests/demo-boundary.test.ts).
+ * It lives here because SQL belongs to packages/db. Fixed table names, children first,
+ * one scoped parameter per statement, so the batch stays below D1's limit.
+ */
 export async function removeWorkspace(
   binding: D1Database,
   scope: WorkspaceScope,

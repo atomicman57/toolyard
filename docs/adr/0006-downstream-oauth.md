@@ -37,3 +37,10 @@ require owner reconnection; retrying a single-use token cannot repair that windo
 This reuses the existing workspace object rather than adding TokenDO: it has the
 same per-server refresh serialization while retaining one registry writer. A
 separate TokenDO becomes useful if workspace traffic makes this a bottleneck.
+
+Callback state is deliberately not bound to the initiating browser. Initiation
+requires owner admin authentication; completion independently requires an active
+owner session in the same workspace. The random state is hashed, expires after ten
+minutes and is consumed once, and PKCE binds the code to the stored verifier.
+This lets an operator start through the CLI and finish in their signed-in browser
+without treating possession of a callback URL alone as owner authorization.
