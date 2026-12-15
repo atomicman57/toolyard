@@ -5,7 +5,12 @@ export { InvalidMembershipError, LIMITS } from "./profiles";
 
 import { registryRepositories } from "./registry";
 
-export type { CatalogDefinition, CatalogRow, ServerHealth } from "./registry";
+export type {
+  CatalogDefinition,
+  CatalogRow,
+  ServerHealth,
+  StoredRisk,
+} from "./registry";
 export { TOOL_VERSION_HISTORY } from "./registry";
 
 import type { D1Database } from "@cloudflare/workers-types";
@@ -19,6 +24,7 @@ import {
   serverHealth,
   servers,
   toolCatalog,
+  toolRisks,
   workspaces,
 } from "./schema";
 import { sameOrigin, validServerUrl } from "./url";
@@ -386,6 +392,17 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
                 and(
                   eq(toolCatalog.workspaceId, workspaceId),
                   eq(toolCatalog.serverId, id),
+                  moved,
+                ),
+              ),
+            // A classification of the old endpoint's tools says nothing about the
+            // new one, and "read" would be too generous.
+            db
+              .delete(toolRisks)
+              .where(
+                and(
+                  eq(toolRisks.workspaceId, workspaceId),
+                  eq(toolRisks.serverId, id),
                   moved,
                 ),
               ),

@@ -3,7 +3,7 @@ import type {
   DurableObjectNamespace,
   DurableObjectState,
 } from "@cloudflare/workers-types";
-import type { RegistryCore } from "@toolyard/core";
+import { isRisk, type RegistryCore } from "@toolyard/core";
 import {
   repositories,
   type Server,
@@ -544,6 +544,28 @@ export class RegistryCoordinator {
             return Response.json(
               { approved },
               { status: approved ? 200 : 409, headers },
+            );
+          }
+          if (request.method === "POST" && segments[2] === "risk") {
+            const body = (await json(request)) as {
+              name?: unknown;
+              risk?: unknown;
+            } | null;
+            if (
+              typeof body?.name !== "string" ||
+              (body.risk !== null && !isRisk(body.risk))
+            )
+              throw new InvalidRequest();
+            // Risk feeds policy, so agents may gain or lose the tool.
+            const updated = await repo.catalog.setRisk(
+              id,
+              body.name,
+              body.risk,
+            );
+            if (updated) this.publish();
+            return Response.json(
+              { updated },
+              { status: updated ? 200 : 404, headers },
             );
           }
         }

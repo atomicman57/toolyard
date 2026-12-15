@@ -12,7 +12,12 @@ import {
   ProtocolError,
   Server,
 } from "@modelcontextprotocol/server";
-import type { GatewayCore, PolicyRule, RegistryCore } from "@toolyard/core";
+import {
+  type GatewayCore,
+  type PolicyRule,
+  type RegistryCore,
+  toolRisk,
+} from "@toolyard/core";
 import {
   type Server as RegisteredServer,
   repositories,
@@ -98,7 +103,7 @@ export function apiKey(authorization: string | undefined): string | undefined {
     ? key
     : undefined;
 }
-/** All executable core behavior is supplied by owner issue #2. No fallback policy. */
+/** Core is injected so tests can observe decisions. There is no fallback policy. */
 export function createGateway(dependencies: GatewayDependencies) {
   const catalogs = new Map<string, { expires: number; tools: Tool[] }>();
   const state = new AsyncLocalStorage<RequestState>();
@@ -200,6 +205,7 @@ export function createGateway(dependencies: GatewayDependencies) {
         serverId: server.id,
         serverSlug: server.slug,
         toolName: tool.name,
+        risk: toolRisk(tool.annotations),
         rules: current().rules,
       });
       // TODO(#4): approval-required calls stay hidden until the owner approval path exists.
@@ -252,6 +258,7 @@ export function createGateway(dependencies: GatewayDependencies) {
           serverId: server.id,
           serverSlug: server.slug,
           toolName: tool.name,
+          risk: toolRisk(tool.annotations, entry.risk),
           rules: current().rules,
         })) !== "allow"
       )

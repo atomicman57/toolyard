@@ -11,10 +11,29 @@ import {
 } from "../packages/db/src/index";
 import { vault } from "../packages/vault/src/index";
 
-export async function registryHarness(
-  strictProfiles = false,
-  nativeLimiter = false,
+/** Grants an agent exact-name access to the fake upstream's visible tools. */
+export async function grantFakeTools(
+  repo: ReturnType<typeof repositories>,
+  agentId: string,
 ) {
+  const profileId = `${agentId}-profile`;
+  await repo.profiles.create(profileId, profileId);
+  for (const toolGlob of ["echo", "zebra"])
+    await repo.profiles.addRule({
+      id: toolGlob,
+      profileId,
+      serverGlob: "*",
+      toolGlob,
+      effect: "allow",
+      priority: 0,
+    });
+  await repo.profiles.assign(agentId, [profileId]);
+}
+
+export async function registryHarness(
+  options: { grantDefaultAgent?: boolean; nativeLimiter?: boolean } = {},
+) {
+  const { grantDefaultAgent = false, nativeLimiter = false } = options;
   let mf: Miniflare;
   let db: D1Database;
   const token = `ty_test_${"a".repeat(43)}`;
@@ -140,10 +159,6 @@ export async function registryHarness(
                   },
                 }
               : {}),
-            PROFILES_MODE: {
-              type: "text" as const,
-              value: strictProfiles ? "strict" : "permissive",
-            },
           },
         },
       })),
@@ -200,6 +215,7 @@ export async function registryHarness(
     keyPrefix: token.slice(0, 12),
     createdAt: 1,
   });
+  if (grantDefaultAgent) await grantFakeTools(repo, "allowed-agent");
   const key = await crypto.subtle.importKey(
     "raw",
     new Uint8Array(32).fill(7),

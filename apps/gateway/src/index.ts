@@ -4,8 +4,8 @@ export type { GatewayBindings, GatewayDependencies } from "./app";
 export { createGateway, hashApiKey } from "./app";
 export { RegistryCoordinator } from "./registry";
 
-/** TODO(#2): compose createGateway with the owner's core implementation.
- * Refuse requests until then. Test doubles are never imported by this entry.
+/** Refuses every request until the gateway is composed with OAuth (#3), approvals
+ * (#4) and a verified egress adapter (#20). Never imports test doubles.
  */
 export default {
   scheduled(_event: unknown, env: RegistryBindings): Promise<void> {

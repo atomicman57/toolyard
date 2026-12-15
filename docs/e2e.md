@@ -33,7 +33,8 @@ proves that capture is active.
 
 - **Tools:** the stored credential is encrypted. An SDK client lists and calls only
   the tools in its profile, a hidden tool answers `Tool not found`, and an agent
-  without a profile sees nothing.
+  without a profile sees nothing. A wildcard allow doesn't cover a tool until the
+  owner marks it read-only.
 - **Definition changes:** an upstream `list_changed` reaches the connected SDK
   client, the changed tool is quarantined, and approving the new fingerprint
   restores it.
@@ -49,10 +50,9 @@ proves that capture is active.
   A redirect to a private address is refused before a second dial.
 - **Production entry:** still 503 with `no-store`.
 
-The naming/fingerprint and exact-match policy fixtures are explicitly test-only.
-The owner's canonical core and socket adapter are still tracked separately;
-this suite verifies the gateway composition and persisted profile plumbing, not
-production readiness or real TLS pinning. Production never imports these fixtures.
+Naming, fingerprints and policy are the real `@toolyard/core`. The egress adapter,
+admin verifier and KEK are fixtures, so the suite proves the gateway's composition,
+not production readiness or real TLS pinning. Production never imports fixtures.
 `tests/production-entry.test.ts` runs the real `wrangler deploy --dry-run`, which
 only bundles, checks the bindings it prints and then serves that exact bundle in
 workerd to confirm that it refuses every request.
@@ -61,7 +61,7 @@ workerd to confirm that it refuses every request.
 
 ```text
 Test Files  1 passed (1)
-     Tests  15 passed (15)
+     Tests  16 passed (16)
 ```
 
 CI runs this command in a dedicated `e2e` job. Ordinary `pnpm test` runs the

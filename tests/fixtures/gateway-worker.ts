@@ -3,17 +3,14 @@ import {
   type GatewayBindings,
 } from "../../apps/gateway/src/app";
 import production from "../../apps/gateway/src/index";
+import { core } from "../../packages/core/src/index";
 import { workspaceScope } from "../../packages/db/src/index";
 import { syntheticEgress } from "./egress";
-import { fingerprint } from "./registry-core";
 
 interface Bindings extends GatewayBindings {
-  PROFILES_MODE?: string;
   LIMITER_MODE?: string;
   DOWNSTREAM: { fetch: typeof fetch };
 }
-// Test doubles ONLY. These do not implement naming overflow, policy precedence or risk.
-// TODO(#2): replace test composition with the owner's core when it exists.
 let application: ReturnType<typeof createGateway> | undefined;
 export default {
   fetch(
@@ -31,33 +28,12 @@ export default {
       application = createGateway({
         scope: workspaceScope("workspace-a"),
         // Registry mode wherever the suite binds the coordinator.
-        ...(env.REGISTRY ? { registry: { core: { fingerprint } } } : {}),
+        ...(env.REGISTRY ? { registry: { core } } : {}),
         authenticateAdmin: async (request) =>
           request.headers.get("x-test-admin") === "approved"
             ? workspaceScope("workspace-a")
             : undefined,
-        core: {
-          exposedName: (slug, name) => `${slug}__${name}`,
-          decide: ({ toolName, agentId, serverSlug, rules }) => {
-            if (env.PROFILES_MODE === "strict") {
-              // Minimal exact-match fixture, not the owner's glob/precedence engine.
-              const matching = rules.filter(
-                (rule) =>
-                  rule.serverGlob === serverSlug && rule.toolGlob === toolName,
-              );
-              return matching.some(
-                (rule) => rule.effect === "deny" || rule.effect === "approve",
-              )
-                ? "deny"
-                : matching.some((rule) => rule.effect === "allow")
-                  ? "allow"
-                  : "deny";
-            }
-            return toolName === "blocked" || agentId === "denied-agent"
-              ? "deny"
-              : "allow";
-          },
-        },
+        core,
         keyring: {
           currentVersion: 1,
           get: () =>

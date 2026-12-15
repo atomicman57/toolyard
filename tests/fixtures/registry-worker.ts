@@ -3,15 +3,15 @@ import {
   RegistryCoordinator,
   type RegistryRuntime,
 } from "../../apps/gateway/src/registry";
+import { core } from "../../packages/core/src/index";
 import { syntheticEgress } from "./egress";
-import { fingerprint } from "./registry-core";
 export class TestRegistryCoordinator extends RegistryCoordinator {
   protected override runtime(): RegistryRuntime {
     const env = this.env as RegistryBindings & {
       DOWNSTREAM: { fetch: typeof fetch };
     };
     return {
-      core: { fingerprint },
+      core,
       keyring: {
         currentVersion: 1,
         get: () =>

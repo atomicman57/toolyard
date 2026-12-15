@@ -2,7 +2,7 @@
 
 These routes extend the registry coordinator's authenticated owner admin API.
 They cannot be called with an MCP agent key. All responses use `no-store`.
-The production entry remains closed pending owner core, admin-session, vault and
+The production entry remains closed pending admin-session, vault and
 verified address-pinning transport composition. OAuth and action approvals are
 reserved for owner issues #3/#4.
 
@@ -54,22 +54,24 @@ names are unique per workspace (409 `profile_exists`). Limits answer 409
 body answers 400 `invalid_request`. These are storage/input limits, not a second
 policy implementation.
 
-Rules reach the policy contract in a stable order: priority descending, then
-deny, approve, allow for equal priorities, then profile and rule id. The policy
-owns precedence; this order only makes ties deterministic.
+Rules are evaluated by `@toolyard/core`: the most specific matching rule wins, deny
+wins at equal specificity, and no match means deny.
+[ADR-0004](adr/0004-core-semantics.md) has the full precedence table. `priority`
+only settles approve against allow between equally specific rules. A wildcard
+`toolGlob` grants read-only tools; for anything else it means approval, so name a
+tool exactly to allow it outright. Globs are matched by the gateway against the
+server's slug and the upstream's own tool name, case-sensitively. Characters a glob
+can't contain, such as `.`, are matched with `?` or `*`.
 
-The gateway loads one current rule snapshot per authenticated request and passes
-it to the **injected owner's policy contract** for listing and calls. No runtime
-glob matching, precedence, fingerprint or naming algorithm is implemented here.
+The gateway loads one current rule snapshot per authenticated request and uses it
+for listing and calls.
 Deny and approval-required decisions remain hidden; guessing their exposed name
 returns `Tool not found`. Definition pinning is still required before any allow
 decision exposes a tool. Membership/rule/profile edits fan out invalidations and
 take effect on the next request in every isolate, without an authorization cache.
 
-Tests run two real gateway Workers against shared D1 and a Durable Object. A
-minimal exact-match policy double exists only in test fixtures. They verify no
-initial grants, different agents' exact catalogs, denied name guessing, a routed
-allowed call, cross-isolate membership updates, pending approval containment,
+Tests run two real gateway Workers against shared D1 and a Durable Object. They
+verify no initial grants, different agents' exact catalogs, denied name guessing, a
+routed allowed call, cross-isolate membership updates, pending approval containment,
 workspace ownership, deletion cascades, hash-only persistence, key revocation and
-stream closure. These tests prove policy wiring and storage isolation; owner #2
-must independently verify policy algorithm semantics.
+stream closure. `tests/core.test.ts` covers the policy semantics.

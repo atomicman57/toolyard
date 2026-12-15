@@ -11,6 +11,8 @@ export default defineConfig({
       provider: "v8",
       reporter: ["text", "json-summary", "html"],
       include: ["packages/*/src/**/*.ts"],
+      // Every access decision goes through core, so no branch may go untested.
+      thresholds: { "packages/core/src/**": { 100: true } },
     },
   },
 });

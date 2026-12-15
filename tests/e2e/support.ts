@@ -22,7 +22,7 @@ interface Rule {
  * and seals its bearer with the vault repository.
  */
 export async function e2eSandbox() {
-  const sandbox = await registryHarness(true, true);
+  const sandbox = await registryHarness({ nativeLimiter: true });
   const clients: Client[] = [];
   const leaks: string[] = [];
   const inspect = (where: string, text: string) => {
