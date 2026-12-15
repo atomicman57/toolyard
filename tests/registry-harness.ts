@@ -11,7 +11,10 @@ import {
 } from "../packages/db/src/index";
 import { vault } from "../packages/vault/src/index";
 
-export async function registryHarness(strictProfiles = false) {
+export async function registryHarness(
+  strictProfiles = false,
+  nativeLimiter = false,
+) {
   let mf: Miniflare;
   let db: D1Database;
   const token = `ty_test_${"a".repeat(43)}`;
@@ -101,9 +104,13 @@ export async function registryHarness(strictProfiles = false) {
     exportName: "TestRegistryCoordinator",
   };
   const DOWNSTREAM = { type: "worker" as const, worker: "fake" };
+  const logs: string[] = [];
   mf = new Miniflare({
+    handleStructuredLogs: (entry) => {
+      logs.push(JSON.stringify(entry));
+    },
     workers: [
-      ...["a", "b"].map((id) => ({
+      ...["a", "b", ...(nativeLimiter ? ["limited"] : [])].map((id) => ({
         config: {
           name: `isolate-${id}`,
           compatibilityDate: "2026-12-01",
@@ -113,6 +120,26 @@ export async function registryHarness(strictProfiles = false) {
             DB,
             REGISTRY,
             DOWNSTREAM,
+            ...(id === "limited"
+              ? {
+                  LIMITER_MODE: { type: "text" as const, value: "native" },
+                  CLIENT_LIMITER: {
+                    type: "rate-limit" as const,
+                    namespace: "e2e-client",
+                    simple: { limit: 600, period: 60 as const },
+                  },
+                  AUTH_LIMITER: {
+                    type: "rate-limit" as const,
+                    namespace: "e2e-auth",
+                    simple: { limit: 10, period: 60 as const },
+                  },
+                  AGENT_LIMITER: {
+                    type: "rate-limit" as const,
+                    namespace: "e2e-agent",
+                    simple: { limit: 2, period: 60 as const },
+                  },
+                }
+              : {}),
             PROFILES_MODE: {
               type: "text" as const,
               value: strictProfiles ? "strict" : "permissive",
@@ -204,6 +231,7 @@ export async function registryHarness(strictProfiles = false) {
 
   return {
     mf,
+    logs,
     db,
     token,
     headers,

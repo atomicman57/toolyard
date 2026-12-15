@@ -11,6 +11,22 @@ const source = new URL("../apps/gateway/src/", import.meta.url);
  * harness run of that exact adapter, in the same change.
  */
 describe("production gateway entry", () => {
+  it("pins the deploy entry and validates its bundle in CI", async () => {
+    const config = await readFile(
+      new URL("../apps/gateway/wrangler.jsonc", import.meta.url),
+      "utf8",
+    );
+    expect(JSON.parse(config.replace(/^\s*\/\/.*$/gm, "")).main).toBe(
+      "src/index.ts",
+    );
+    const ci = await readFile(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    );
+    expect(ci).toContain(
+      "pnpm exec wrangler deploy --dry-run --config apps/gateway/wrangler.jsonc",
+    );
+  });
   it("answers every request with 503 no-store, ignoring the request", async () => {
     // The handler takes no arguments, so no method, path or header can reach code.
     expect(production.fetch.length).toBe(0);

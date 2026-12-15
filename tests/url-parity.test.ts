@@ -9,11 +9,11 @@ import { outboundUrl } from "../packages/proxy/src/index";
 const admitted = [
   "https://example.com/mcp",
   "https://example.com:443/mcp",
-  "https://example.com./mcp",
   "https://8.8.8.8",
   "https://[2606:4700:4700::1111]",
 ];
 const refused = [
+  "https://example.com./mcp",
   "invalid",
   "http://example.com",
   "https://user:pass@example.com",

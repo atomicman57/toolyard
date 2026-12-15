@@ -30,6 +30,9 @@ interface Scenario {
   /** Addresses whose connection attempt fails, to exercise fallback. */
   readonly unreachable?: readonly string[];
   readonly response: string;
+  readonly init?: RequestInit;
+  readonly stall?: "connect" | "handshake" | "body";
+  readonly rejects?: boolean;
   readonly expect: (
     response: Response,
     connections: Connection[],
@@ -48,6 +51,7 @@ function fakeSocket(
   connection: Connection,
   response: string,
   reachable: boolean,
+  stall?: Scenario["stall"],
 ): EgressSocket {
   let upgraded = false;
   const plaintext: EgressSocket = {
@@ -59,9 +63,12 @@ function fakeSocket(
         connection.plaintextBytes += chunk.byteLength;
       },
     }),
-    opened: reachable
-      ? Promise.resolve({})
-      : Promise.reject(new Error("synthetic connection refusal")),
+    opened:
+      stall === "connect"
+        ? new Promise(() => {})
+        : reachable
+          ? Promise.resolve({})
+          : Promise.reject(new Error("synthetic connection refusal")),
     close: async () => {},
     startTls({ expectedServerHostname }) {
       connection.serverNames.push(expectedServerHostname);
@@ -80,6 +87,7 @@ function fakeSocket(
               return;
             }
             await head;
+            if (stall === "body") await new Promise(() => {});
             sent = true;
             controller.enqueue(encoder.encode(response));
           },
@@ -90,7 +98,8 @@ function fakeSocket(
             if (connection.request.includes("\r\n\r\n")) headReceived();
           },
         }),
-        opened: Promise.resolve({}),
+        opened:
+          stall === "handshake" ? new Promise(() => {}) : Promise.resolve({}),
         close: async () => {},
         startTls() {
           throw new Error("startTls called on an upgraded socket");
@@ -152,6 +161,97 @@ const scenarios: readonly Scenario[] = [
         throw new Error("followed the redirect with another connection");
     },
   },
+  {
+    name: "POST body and Authorization pass through",
+    url: "https://api.example/mcp",
+    addresses: ["93.184.216.34"],
+    init: {
+      method: "POST",
+      headers: { Authorization: "Bearer synthetic" },
+      body: '{"message":"test"}',
+    },
+    response: ok,
+    expect: async (response, [connection]) => {
+      if ((await response.text()) !== "ok") throw new Error("changed response");
+      const wire = connection?.request ?? "";
+      if (
+        !wire.startsWith("POST /mcp HTTP/1.1\r\n") ||
+        !/\r\nauthorization: Bearer synthetic\r\n/i.test(wire) ||
+        !wire.endsWith('\r\n\r\n{"message":"test"}')
+      )
+        throw new Error("POST body or Authorization was altered");
+    },
+  },
+  {
+    name: "encoded CRLF stays in the request target",
+    url: "https://api.example/mcp%0d%0aX-Injected:%20yes",
+    addresses: ["93.184.216.34"],
+    response: ok,
+    expect: (_response, [connection]) => {
+      if (
+        !connection?.request.startsWith(
+          "GET /mcp%0d%0aX-Injected:%20yes HTTP/1.1\r\n",
+        ) ||
+        /\r\nX-Injected:/i.test(connection.request)
+      )
+        throw new Error("request header injection");
+    },
+  },
+  {
+    name: "malformed response header injection",
+    url: "https://api.example/mcp",
+    addresses: ["93.184.216.34"],
+    response:
+      "HTTP/1.1 200 OK\r\nX-Test: safe\r\ninjected\r\nContent-Length: 2\r\n\r\nok",
+    rejects: true,
+    expect: () => {},
+  },
+  {
+    name: "chunked response decoding",
+    url: "https://api.example/mcp",
+    addresses: ["93.184.216.34"],
+    response:
+      "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n",
+    expect: async (response) => {
+      if ((await response.text()) !== "ok")
+        throw new Error("chunk framing leaked into the body");
+    },
+  },
+  {
+    name: "body at the 1 MiB boundary",
+    url: "https://api.example/mcp",
+    addresses: ["93.184.216.34"],
+    response: `HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\n\r\n${"x".repeat(1024 * 1024)}`,
+    expect: async (response) => {
+      if ((await response.arrayBuffer()).byteLength !== 1024 * 1024)
+        throw new Error("body at the cap was truncated");
+    },
+  },
+  ...[false, true].map(
+    (chunked): Scenario => ({
+      name: chunked
+        ? "chunked body exceeds 1 MiB"
+        : "declared body exceeds 1 MiB",
+      url: "https://api.example/mcp",
+      addresses: ["93.184.216.34"],
+      response: chunked
+        ? `HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n100001\r\n${"x".repeat(1024 * 1024 + 1)}\r\n0\r\n\r\n`
+        : `HTTP/1.1 200 OK\r\nContent-Length: 1048577\r\n\r\n${"x".repeat(1024 * 1024 + 1)}`,
+      rejects: true,
+      expect: () => {},
+    }),
+  ),
+  ...(["connect", "handshake", "body"] as const).map(
+    (stall): Scenario => ({
+      name: `${stall} abort timeout`,
+      stall,
+      url: "https://api.example/mcp",
+      addresses: ["93.184.216.34"],
+      response: ok,
+      rejects: true,
+      expect: () => {},
+    }),
+  ),
 ];
 
 /** Contract harness for deployment adapters (docs/adr/0003). `create` receives an
@@ -161,7 +261,11 @@ const scenarios: readonly Scenario[] = [
  * - every connection upgrades with startTls exactly once, naming the URL host as
  *   the expected server (SNI and certificate hostname), before any byte is sent;
  * - the HTTP/1.1 request carries the URL's path and Host, and the response
- *   status and body reach the caller unchanged; redirects are not followed.
+ *   status and body reach the caller unchanged; redirects are not followed;
+ * - POST bodies and Authorization survive, framing is decoded, malformed headers
+ *   and bodies above 1 MiB are rejected, and abort interrupts every I/O phase;
+ * - global fetch is forbidden, even as a second, swallowed request.
+ * Run harness invocations sequentially: the global fetch tripwire is process-wide.
  */
 export async function checkPinnedEgress(
   create: (connect: EgressConnect) => PinnedEgress,
@@ -169,35 +273,93 @@ export async function checkPinnedEgress(
   for (const scenario of scenarios) {
     const connections: Connection[] = [];
     const host = new URL(scenario.url).hostname;
-    const egress = create((address, options) => {
-      const connection: Connection = {
-        hostname: unbracket(address.hostname),
-        port: address.port,
-        secureTransport: options.secureTransport,
-        serverNames: [],
-        plaintextBytes: 0,
-        request: "",
-      };
-      connections.push(connection);
-      return fakeSocket(
-        connection,
-        scenario.response,
-        !scenario.unreachable?.includes(connection.hostname),
-      );
-    });
+    const makeEgress = () =>
+      create((address, options) => {
+        const connection: Connection = {
+          hostname: unbracket(address.hostname),
+          port: address.port,
+          secureTransport: options.secureTransport,
+          serverNames: [],
+          plaintextBytes: 0,
+          request: "",
+        };
+        connections.push(connection);
+        return fakeSocket(
+          connection,
+          scenario.response,
+          !scenario.unreachable?.includes(connection.hostname),
+          scenario.stall,
+        );
+      });
     const fail = (detail: string): never => {
       throw new PinnedEgressViolation(scenario.name, detail);
     };
-    let response: Response;
-    try {
-      response = await egress.fetch(
-        new Request(scenario.url, { redirect: "manual" }),
-        Object.freeze([...scenario.addresses]),
+    let response: Response | undefined;
+    let rejected = false;
+    let usedGlobalFetch = false;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => {
+      usedGlobalFetch = true;
+      throw new PinnedEgressViolation(
+        scenario.name,
+        "adapter called global fetch",
       );
-    } catch (error) {
-      if (error instanceof PinnedEgressViolation) throw error;
-      return fail(`fetch failed: ${String(error)}`);
+    };
+    const controller = new AbortController();
+    const request = new Request(scenario.url, {
+      ...scenario.init,
+      redirect: "manual",
+      signal: controller.signal,
+    });
+    // Retain the Request until cancellation: Node's forwarding abort listener
+    // uses weak references, and a stalled adapter may otherwise lose the signal.
+    const abortTimer = setTimeout(
+      () => {
+        if (!request.signal.aborted) controller.abort();
+      },
+      scenario.stall ? 30 : 500,
+    );
+
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const egress = makeEgress();
+      try {
+        await Promise.race([
+          (async () => {
+            response = await egress.fetch(
+              request,
+              Object.freeze([...scenario.addresses]),
+            );
+            // Consume failures too: streaming adapters may enforce the cap lazily.
+            if (scenario.rejects) await response.text();
+            else await scenario.expect(response, connections);
+          })(),
+          new Promise<never>((_resolve, reject) => {
+            watchdog = setTimeout(
+              () =>
+                reject(
+                  new PinnedEgressViolation(
+                    scenario.name,
+                    "adapter ignored abort deadline",
+                  ),
+                ),
+              scenario.stall ? 1000 : 5000,
+            );
+          }),
+        ]);
+      } catch (error) {
+        if (error instanceof PinnedEgressViolation) throw error;
+        rejected = true;
+        if (!scenario.rejects) fail(`fetch failed: ${String(error)}`);
+      }
+      if (usedGlobalFetch) fail("adapter called global fetch");
+    } finally {
+      clearTimeout(abortTimer);
+      clearTimeout(watchdog);
+      globalThis.fetch = originalFetch;
     }
+    if (scenario.rejects && !rejected)
+      fail("unsafe or aborted response was accepted");
     if (!connections.length) fail("no connection went through connect()");
     for (const connection of connections) {
       if (!scenario.addresses.includes(connection.hostname))
@@ -206,16 +368,15 @@ export async function checkPinnedEgress(
       if (connection.secureTransport !== "starttls")
         fail("connections must use secureTransport starttls");
       const reachable = !scenario.unreachable?.includes(connection.hostname);
-      if (reachable && connection.serverNames.length !== 1)
+      if (
+        reachable &&
+        scenario.stall !== "connect" &&
+        connection.serverNames.length !== 1
+      )
         fail("each connection must upgrade to TLS exactly once");
       if (connection.serverNames.some((name) => name !== host))
         fail(`TLS server name ${connection.serverNames} is not ${host}`);
       if (connection.plaintextBytes) fail("wrote bytes before the TLS upgrade");
-    }
-    try {
-      await scenario.expect(response, connections);
-    } catch (error) {
-      fail(error instanceof Error ? error.message : String(error));
     }
   }
 }

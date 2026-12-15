@@ -8,6 +8,7 @@ import { fingerprint } from "./registry-core";
 
 interface Bindings extends GatewayBindings {
   PROFILES_MODE?: string;
+  LIMITER_MODE?: string;
   DOWNSTREAM: { fetch: typeof fetch };
 }
 // Test doubles ONLY. These do not implement naming overflow, policy precedence or risk.
@@ -19,6 +20,10 @@ export default {
     env: Bindings,
     context: Parameters<ReturnType<typeof createGateway>["fetch"]>[2],
   ): Promise<Response> | Response {
+    if (new URL(request.url).pathname === "/__log-probe") {
+      console.info("local-e2e-log-probe");
+      return new Response(null, { status: 204 });
+    }
     if (new URL(request.url).pathname.startsWith("/__production"))
       return production.fetch();
     if (!application)
@@ -72,9 +77,20 @@ export default {
     const exhausted = new Set(
       (request.headers.get("x-test-limited") ?? "").split(","),
     );
-    const limiter = (name: string) => ({
-      limit: async () => ({ success: !exhausted.has(name) }),
-    });
+    const limiter = (
+      name: "CLIENT_LIMITER" | "AUTH_LIMITER" | "AGENT_LIMITER",
+    ) => {
+      if (env.LIMITER_MODE === "native") return env[name];
+      if (request.headers.get("x-test-missing-limiter") === name)
+        return undefined as unknown as GatewayBindings["CLIENT_LIMITER"];
+      return {
+        limit: async () => {
+          if (request.headers.get("x-test-throwing-limiter") === name)
+            throw new Error("synthetic limiter failure");
+          return { success: !exhausted.has(name) };
+        },
+      };
+    };
     return application.fetch(
       request,
       {
