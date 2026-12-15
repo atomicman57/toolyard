@@ -35,9 +35,15 @@ export interface WatchableDownstream extends Downstream {
   /** Resolves when the operation's signal aborts. */
   watch(onChange: () => Promise<void>): Promise<void>;
 }
+/** One request header that authenticates the gateway to a downstream server. */
+export interface DownstreamCredential {
+  readonly header: string;
+  readonly value: string;
+}
 export interface DownstreamOptions {
   readonly url: string;
-  readonly bearer: string;
+  /** Absent only for servers registered as needing no authentication. */
+  readonly credential?: DownstreamCredential;
   readonly signal: AbortSignal;
   readonly egress: PinnedEgress;
 }
@@ -60,7 +66,9 @@ export async function withDownstream<T>(
   const transport = new StreamableHTTPClientTransport(url, {
     requestInit: {
       redirect: "manual",
-      headers: { Authorization: `Bearer ${options.bearer}` },
+      headers: options.credential
+        ? { [options.credential.header]: options.credential.value }
+        : {},
       signal: options.signal,
     },
     fetch: async (input, init) => {

@@ -9,7 +9,6 @@ import {
   repositories,
   workspaceScope,
 } from "../packages/db/src/index";
-import { vault } from "../packages/vault/src/index";
 
 /** Grants an agent exact-name access to the fake upstream's visible tools. */
 export async function grantFakeTools(
@@ -216,13 +215,6 @@ export async function registryHarness(
     createdAt: 1,
   });
   if (grantDefaultAgent) await grantFakeTools(repo, "allowed-agent");
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new Uint8Array(32).fill(7),
-    "AES-GCM",
-    false,
-    ["encrypt", "decrypt"],
-  );
   const created = await admin("/servers", {
     id: "fake",
     slug: "demo",
@@ -233,17 +225,12 @@ export async function registryHarness(
     enabled: true,
   });
   expect(created.status, await created.text()).toBe(201);
-  await repo.secrets.put(
-    {
-      serverId: "fake",
-      field: "bearer",
-      ...(await vault({ currentVersion: 1, get: async () => key }).seal(
-        { workspaceId: "workspace-a", serverId: "fake", field: "bearer" },
-        new TextEncoder().encode("fake-downstream-credential"),
-      )),
-    },
-    1,
+  const stored = await admin(
+    "/servers/fake/credential",
+    { value: "fake-downstream-credential" },
+    "PUT",
   );
+  expect(stored.status, await stored.text()).toBe(200);
 
   return {
     mf,

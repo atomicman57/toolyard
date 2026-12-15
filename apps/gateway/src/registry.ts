@@ -15,10 +15,15 @@ import {
   type PinnedEgress,
   publicTool,
   type WatchableDownstream,
-  withDownstream,
 } from "@toolyard/proxy";
-import { type Keyring, vault } from "@toolyard/vault";
+import type { Keyring } from "@toolyard/vault";
 import { manageAgents } from "./agents";
+import {
+  connectServer,
+  credentialStatus,
+  sealCredential,
+  staticCredential,
+} from "./credentials";
 
 export interface RegistryBindings {
   DB: D1Database;
@@ -194,41 +199,18 @@ export class RegistryCoordinator {
     action: (remote: WatchableDownstream) => Promise<T>,
     signal: AbortSignal,
   ): Promise<T> {
-    if (
-      !server.enabled ||
-      server.transport !== "http" ||
-      server.authKind !== "bearer" ||
-      !server.url
-    )
-      throw new Error("unsupported_server");
-    const secret = await this.repo().secrets.get(server.id, "bearer");
-    if (
-      !secret ||
-      (secret.expiresAt !== null && secret.expiresAt <= Date.now())
-    )
-      throw new Error("credential_unavailable");
-    const runtime = this.runtime();
-    const bytes = await vault(runtime.keyring).open(
+    const { keyring, egress } = this.runtime();
+    return connectServer(
+      server.id,
       {
+        repo: this.repo(),
         workspaceId: this.scope().workspaceId,
-        serverId: server.id,
-        field: "bearer",
+        keyring,
+        egress,
+        signal,
       },
-      secret,
+      ({ remote }) => action(remote),
     );
-    try {
-      return await withDownstream(
-        {
-          url: server.url,
-          bearer: new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-          signal,
-          egress: runtime.egress,
-        },
-        action,
-      );
-    } finally {
-      bytes.fill(0);
-    }
   }
   private async sync(server: Server) {
     const repo = this.repo();
@@ -417,8 +399,24 @@ export class RegistryCoordinator {
         });
         if (managed) return managed;
         const id = segments[1];
-        if (request.method === "GET" && segments[0] === "servers")
-          return Response.json(await repo.servers.list(), { headers });
+        if (request.method === "GET" && segments[0] === "servers" && !id) {
+          const [servers, fields] = await Promise.all([
+            repo.servers.list(),
+            repo.secrets.fields(),
+          ]);
+          const now = Date.now();
+          return Response.json(
+            servers.map((server) => ({
+              ...server,
+              credential: credentialStatus(
+                server,
+                fields.filter((field) => field.serverId === server.id),
+                now,
+              ),
+            })),
+            { headers },
+          );
+        }
         if (request.method === "GET" && segments[0] === "tools")
           return Response.json(await repo.catalog.list(), { headers });
         if (request.method === "POST" && segments[0] === "servers" && !id) {
@@ -435,7 +433,7 @@ export class RegistryCoordinator {
             !body.displayName.trim() ||
             body.displayName.length > 128 ||
             body.transport !== "http" ||
-            body.authKind !== "bearer" ||
+            !["none", "bearer", "header"].includes(body.authKind) ||
             typeof body.url !== "string" ||
             (body.enabled !== undefined && typeof body.enabled !== "boolean")
           )
@@ -513,7 +511,42 @@ export class RegistryCoordinator {
               { headers },
             );
           }
-          if (request.method === "DELETE") {
+          if (segments[2] === "credential" && segments.length === 3) {
+            if (request.method === "PUT") {
+              const credential = staticCredential(
+                server.authKind,
+                await json(request),
+              );
+              if (!credential)
+                return Response.json(
+                  { error: "invalid_credential" },
+                  { status: 400, headers },
+                );
+              // Writes are serialized here, so the server read above is still the
+              // endpoint this credential is being stored for.
+              await repo.secrets.replace(
+                id,
+                [
+                  await sealCredential(
+                    this.runtime().keyring,
+                    this.scope().workspaceId,
+                    id,
+                    credential,
+                  ),
+                ],
+                Date.now(),
+              );
+              this.stopWatch(id);
+              return Response.json({ stored: true }, { headers });
+            }
+            if (request.method === "DELETE") {
+              await repo.secrets.replace(id, [], Date.now());
+              // A watch already open would otherwise keep using the old one.
+              this.stopWatch(id);
+              return new Response(null, { status: 204, headers });
+            }
+          }
+          if (request.method === "DELETE" && segments.length === 2) {
             this.stopWatch(id);
             await repo.servers.remove(id);
             this.publish();

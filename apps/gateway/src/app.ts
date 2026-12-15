@@ -29,13 +29,13 @@ import {
   type PinnedEgress,
   publicTool,
   type Tool,
-  withDownstream,
 } from "@toolyard/proxy";
-import { type Keyring, vault } from "@toolyard/vault";
+import type { Keyring } from "@toolyard/vault";
 import { createMcpHandler } from "agents/mcp/server";
 import { type Context, Hono } from "hono";
 import ipaddr from "ipaddr.js";
 import { boundedBody } from "./body";
+import { connectServer } from "./credentials";
 import { registryRequest } from "./registry";
 
 export interface RateLimiter {
@@ -130,68 +130,39 @@ export function createGateway(dependencies: GatewayDependencies) {
     const enabled = (await repo.servers.list()).filter(
       (server) => server.enabled,
     );
-    // This slice deliberately supports one bearer HTTP server. Registry aggregation follows.
+    // Without a registry, exactly one enabled server is proxied live.
     const server = selected ?? enabled[0];
-    if (
-      (!selected && enabled.length !== 1) ||
-      !server ||
-      server.transport !== "http" ||
-      server.authKind !== "bearer" ||
-      !server.url
-    )
+    if ((!selected && enabled.length !== 1) || !server)
       throw new Error("Server unavailable");
-    const encrypted = await repo.secrets.get(server.id, "bearer");
-    if (
-      !encrypted ||
-      (encrypted.expiresAt !== null && encrypted.expiresAt <= Date.now())
-    )
-      throw new Error("Credential unavailable");
-    const bytes = await vault(dependencies.keyring).open(
+    return connectServer(
+      server.id,
       {
+        repo,
         workspaceId: dependencies.scope.workspaceId,
-        serverId: server.id,
-        field: "bearer",
+        keyring: dependencies.keyring,
+        egress: dependencies.egress,
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]),
       },
-      encrypted,
-    );
-    try {
-      const bearer = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      return await withDownstream(
-        {
-          url: server.url,
-          bearer,
-          signal: AbortSignal.any([
-            request.signal,
-            AbortSignal.timeout(30_000),
-          ]),
-          egress: dependencies.egress,
-        },
-        (remote) =>
-          operation(
-            {
-              call: (name, args) => remote.call(name, args),
-              list: async () => {
-                if (options.fresh) return remote.list();
-                const key = JSON.stringify([
-                  server.id,
-                  server.url,
-                  encrypted.keyVersion,
-                  encrypted.updatedAt,
-                ]);
-                const cached = catalogs.get(key);
-                if (cached && cached.expires > Date.now()) return cached.tools;
-                const tools = await remote.list();
-                if (catalogs.size >= 64) catalogs.clear();
-                catalogs.set(key, { expires: Date.now() + 5_000, tools });
-                return tools;
-              },
+      (connection) =>
+        operation(
+          {
+            call: (name, args) => connection.remote.call(name, args),
+            list: async () => {
+              if (options.fresh) return connection.remote.list();
+              const cached = catalogs.get(connection.version);
+              if (cached && cached.expires > Date.now()) return cached.tools;
+              const tools = await connection.remote.list();
+              if (catalogs.size >= 64) catalogs.clear();
+              catalogs.set(connection.version, {
+                expires: Date.now() + 5_000,
+                tools,
+              });
+              return tools;
             },
-            server,
-          ),
-      );
-    } finally {
-      bytes.fill(0);
-    }
+          },
+          connection.server,
+        ),
+    );
   }
   async function visible(
     remote: Downstream,

@@ -19,6 +19,21 @@ describe("tools through the official MCP SDK", () => {
       new TextDecoder().decode(envelope?.ciphertext ?? new Uint8Array()),
     ).not.toContain(UPSTREAM_SECRET);
   });
+  it("replaces the upstream credential without touching approvals", async () => {
+    const agent = await gateway.issueAgent("Credential swap", echoOnly);
+    const client = await gateway.connect(agent.key);
+    const call = () =>
+      client.callTool({ name: "demo__echo", arguments: { message: "x" } });
+    const store = (value: string) =>
+      gateway.admin("/servers/fake/credential", { value }, "PUT");
+    await store("revoked-upstream-credential");
+    try {
+      await expect(call()).rejects.toThrow("Downstream unavailable");
+    } finally {
+      await store(UPSTREAM_SECRET);
+    }
+    expect((await call()).content).toEqual([{ type: "text", text: "x" }]);
+  });
   it("lists and calls only the tools in the agent's profile", async () => {
     const agent = await gateway.issueAgent("Echo only", echoOnly);
     const client = await gateway.connect(agent.key);

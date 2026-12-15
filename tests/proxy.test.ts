@@ -102,7 +102,10 @@ describe("outbound admission and address-pinned transport", () => {
         withDownstream(
           {
             url: "https://public.example/mcp",
-            bearer: "synthetic",
+            credential: {
+              header: "Authorization",
+              value: "Bearer synthetic",
+            },
             signal: AbortSignal.timeout(1000),
             egress: {
               resolve: async () => ["93.184.216.34"],
@@ -126,7 +129,10 @@ it("receives a real SDK modern change notification", async () => {
   const watching = withDownstream(
     {
       url: "https://fake.example/mcp",
-      bearer: "fake-downstream-credential",
+      credential: {
+        header: "Authorization",
+        value: "Bearer fake-downstream-credential",
+      },
       signal: controller.signal,
       egress: {
         resolve: async () => ["93.184.216.34"],

@@ -19,18 +19,30 @@ are rejected and request bodies are capped. Admin routes share the per-client
 `CLIENT_LIMITER`, and failed admin authentication spends the strict
 `AUTH_LIMITER` budget, like `/mcp`. Malformed JSON, %-encoding or fields return
 400 `invalid_request`. An approval body needs a string `name` and a 64-hex
-`fingerprint`. Current registry transports are
-bearer HTTP only. Unsupported connector/OAuth registrations fail explicitly.
+`fingerprint`. Servers are registered over HTTP with `authKind` `none`, `bearer`
+or `header`. Connector and OAuth registrations fail explicitly.
 
 | Admin operation                                 | Route                                                        |
 | ----------------------------------------------- | ------------------------------------------------------------ |
 | List/create server                              | GET/POST `/admin/servers`                                    |
 | Change display name, URL or enabled flag        | PATCH `/admin/servers/:id`                                   |
 | Remove server                                   | DELETE `/admin/servers/:id`                                  |
+| Store or replace the server's credential        | PUT `/admin/servers/:id/credential`                          |
+| Remove the server's credential                  | DELETE `/admin/servers/:id/credential`                       |
 | Discover and synchronize definitions            | POST `/admin/servers/:id/sync`                               |
 | Review current definition and approved baseline | GET `/admin/tools`                                           |
 | Approve exact observed version                  | POST `/admin/servers/:id/approve` with `name`, `fingerprint` |
 | Set a tool's risk, or clear it with null        | POST `/admin/servers/:id/risk` with `name`, `risk`           |
+
+A `bearer` server takes `{"value": "..."}`; a `header` server takes
+`{"header": "X-Api-Key", "value": "..."}`. Names that frame the request or belong
+to a proxy or the MCP transport (`Host`, `Content-*`, `Mcp-*`, `X-Forwarded-*` and
+similar) are refused, as are control characters. The value is sealed by the vault
+for that workspace, server and field, and no route returns it: `GET
+/admin/servers` reports only `missing`, `expired`, `set` or `not_required`. Storing
+a credential replaces whatever the server had, in one batch. Calls read the
+endpoint and its credential together, so a credential is never paired with an
+endpoint it wasn't stored for.
 
 New and changed tools are quarantined. An immutable `tool_versions` history and
 current `tool_catalog` store the allow-listed definition and owner fingerprint.
@@ -108,7 +120,7 @@ don't count against the server's health; the next permitted successful probe res
 have a five-second timeout. The coordinator is the sole registry writer: callers
 must not bypass it with direct repository mutations, and
 `tests/registry-writer.test.ts` fails if runtime code outside the coordinator
-calls a server or catalog write.
+calls a server, credential or catalog write.
 
 `pnpm check` verifies two independent gateway Workers sharing a real Durable
 Object and D1: quarantine, exact/stale approvals, approved baseline, cross-isolate
