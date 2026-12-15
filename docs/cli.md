@@ -1,9 +1,9 @@
 # CLI and client configuration
 
-Build with `pnpm build`, then use `node packages/cli/dist/main.js` from the checkout
-(or link the package locally to install the `toolyard` command). No package has been
-published. `pnpm pack:cli` builds a locally installable standalone archive named
-`toolyard-0.1.0.tgz` under `artifacts/`; packing never publishes it. `toolyard --version`
+Run `pnpm pack:cli`, then `npm install --global ./artifacts/toolyard-0.1.0.tgz` to get
+the `toolyard` command. The archive is standalone: `packages/cli/dist` alone is not
+runnable, because it imports workspace packages that ship as TypeScript. No package has
+been published, and packing never publishes it. `toolyard --version`
 checks its version and `--help` lists commands. Commands never deploy, provision resources or invoke an LLM.
 
 ```sh

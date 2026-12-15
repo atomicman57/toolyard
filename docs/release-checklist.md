@@ -17,7 +17,7 @@ a claim that deployment, tag, release or npm publishing has occurred.
 - [ ] Review dependency audit and conformance baseline findings; keep exact reasons
       for scoped gaps rather than claiming complete MCP certification.
 
-## Restricted preview — Blessing runs when authorized
+## Restricted preview — the operator runs when authorized
 
 - [ ] Create demo and owner projects with separate credentials, databases, DOs,
       queues, domains/routes and secret-manager entries. The demo pipeline must have
@@ -73,7 +73,7 @@ a claim that deployment, tag, release or npm publishing has occurred.
 
 - [ ] Confirm the tested merged SHA, preview gates and changelog; convert the
       unreleased 0.1.0 heading to the actual release date only at signoff.
-- [ ] Blessing creates the annotated `v0.1.0` tag and release when ready. Neither is
+- [ ] The maintainer creates the annotated `v0.1.0` tag and release when ready. Neither is
       created by this preparation work. Publishing the CLI archive is a separate explicit
       action; verify package ownership/access before any npm publish.
 - [ ] Attach checksums, reviewed proof and supported configuration/known limitations.

@@ -33,8 +33,8 @@ pnpm pack:cli
 ```
 
 The final command builds `artifacts/toolyard-0.1.0.tgz` locally. It does not publish
-anything. Install that archive locally with your package manager or run
-`node packages/cli/dist/main.js --help` after building. The archive bundles the CLI
+anything. Install it with `npm install --global ./artifacts/toolyard-0.1.0.tgz`, then
+run `toolyard --help`. The archive bundles the CLI
 and SDKs; native keychain integration is optional and has an explicit file fallback.
 
 To self-host, follow [deployment configuration](docs/deployment.md):
