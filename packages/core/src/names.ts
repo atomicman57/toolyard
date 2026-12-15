@@ -1,4 +1,3 @@
-import { canonicalJson } from "./canonical";
 import { sha256Hex } from "./sha256";
 
 /** The strictest tool-name limit among common clients (OpenAI function names). */
@@ -28,7 +27,7 @@ export function exposedName(serverSlug: string, toolName: string): string {
   )
     return readable;
   const hash = sha256Hex(
-    canonicalJson(["toolyard-name-v1", serverSlug, toolName]),
+    JSON.stringify(["toolyard-name-v1", serverSlug, toolName]),
   ).slice(0, HASH_LENGTH);
   const prefix = readable
     .replace(/[^a-zA-Z0-9_-]/g, "_")

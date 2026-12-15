@@ -143,3 +143,18 @@ token stored only as a hash. The session cookie it sets is honoured by the conse
 pages alone, never by `/admin` or `/mcp`. Consent handles work once, in the browser
 that opened them; forms need the gateway's own `Origin`; pages run no scripts and
 refuse framing. An agent's token is never sent to a downstream server.
+
+Refresh grants expire **seven days from consent**, without sliding renewal. The
+provider retains a previous refresh token until a successor is used; replay during
+that grace window succeeds and replay after it does not revoke the grant. There is
+no supported reuse hook exposing the presented token or rotation generation. A KV
+wrapper cannot atomically distinguish concurrent refresh from replay, and coupling
+to private encrypted grant storage would not provide reliable revocation across
+locations. The seven-day absolute lifetime bounds this exposure (previously 30
+days); revoke the agent immediately if compromise is suspected. This limitation is
+pinned by the rotation test and is not strict one-use refresh-token rotation.
+
+The pinned adapter's 1 MiB response cap applies to the entire body, including long
+SSE streams; reconnect/refetch when the stream ends. `startTls` hostname support is
+unverified on the deployed runtime: the live checks must pass before enabling real
+traffic, and after runtime changes; local tests alone do not authorize enabling it.

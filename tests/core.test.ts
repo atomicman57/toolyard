@@ -517,3 +517,10 @@ describe("policy properties", () => {
     );
   });
 });
+
+it("names lone surrogates without throwing or conflating distinct strings", () => {
+  expect(exposedName("server", "\ud800")).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+  expect(exposedName("server", "\ud800")).not.toBe(
+    exposedName("server", "\ufffd"),
+  );
+});
