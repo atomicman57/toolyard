@@ -61,9 +61,12 @@ export class TestApprovalDO extends ApprovalDO {
             ["encrypt", "decrypt"],
           ),
       },
-      ttlMs: Number(
-        (this.env as { APPROVAL_TTL_MS?: string }).APPROVAL_TTL_MS ?? 1500,
-      ),
+      ttlMs: this.ctx.id.name?.startsWith("quota")
+        ? 600_000
+        : Number(
+            (this.env as { APPROVAL_TTL_MS?: string }).APPROVAL_TTL_MS ?? 1500,
+          ),
+      ...(this.ctx.id.name === "retention" ? { retentionMs: 50 } : {}),
       ...((this.env as { EVENTS?: Queue<GatewayEvent> }).EVENTS
         ? { events: (this.env as { EVENTS: Queue<GatewayEvent> }).EVENTS }
         : {}),

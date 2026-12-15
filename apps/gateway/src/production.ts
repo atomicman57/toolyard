@@ -5,7 +5,7 @@ import { createPinnedEgress } from "@toolyard/proxy";
 import type { Keyring } from "@toolyard/vault";
 import { agentOAuth } from "./agent-oauth";
 import { createGateway, type GatewayBindings } from "./app";
-import type { EventBindings } from "./events";
+import { type EventBindings, webhookKey } from "./events";
 import { ownerCredential } from "./owner";
 import { ownerPasskeys } from "./passkeys";
 import type { RegistryBindings } from "./registry";
@@ -39,6 +39,15 @@ export function productionConfiguration(env: ProductionBindings) {
     !env.TOOL_LIMITER
   )
     throw new Error("Required binding missing");
+  // Without it, fetching a client's metadata document could reach private addresses.
+  const runtime = globalThis as {
+    Cloudflare?: { compatibilityFlags?: Record<string, boolean> };
+  };
+  if (
+    runtime.Cloudflare?.compatibilityFlags?.["global_fetch_strictly_public"] !==
+    true
+  )
+    throw new Error("Required compatibility flag missing");
   if (
     !env.PUBLIC_ORIGIN ||
     new URL(env.PUBLIC_ORIGIN).origin !== env.PUBLIC_ORIGIN ||
@@ -51,6 +60,8 @@ export function productionConfiguration(env: ProductionBindings) {
     !/^[a-f0-9]{64}$/.test(env.OWNER_TOKEN_SHA256)
   )
     throw new Error("Owner configuration missing");
+  // Otherwise the first approval would find it, and its notification would be lost.
+  if (env.APPROVAL_WEBHOOK_URL) webhookKey(env.APPROVAL_WEBHOOK_SECRET);
   const scope = workspaceScope(env.WORKSPACE_ID);
   const raw = JSON.parse(env.VAULT_KEYS ?? "null") as unknown;
   if (

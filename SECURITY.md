@@ -20,12 +20,14 @@ separate private Cloudflare account/project that the demo pipeline cannot deploy
 to. Fake tools have no outbound-network implementation; demo gateway transport is
 an allowlisted service binding. Tests deny external network access.
 
-Production is disabled unless both GATEWAY_ENABLED and EGRESS_VERIFIED are exactly
-true, with every required binding, canonical origin, owner hash and keyring present.
-Do not bypass [ADR-0003](docs/adr/0003-pinned-egress-adapter.md): pinning must be
-verified on deployed Workers, including hostname verification and HTTP framing.
-The Cloudflare-controlled TLS rollout gate and Cloudflare-IP restriction can make
-egress unavailable. Failure must not enable unpinned fetch or weaken TLS.
+Production is disabled unless both GATEWAY_ENABLED and EGRESS_VERIFIED are exactly true,
+with every required binding, canonical origin, owner hash and keyring present. Do not
+bypass [ADR-0003](docs/adr/0003-pinned-egress-adapter.md): pinning must be verified on
+deployed Workers, including hostname verification and HTTP framing. The
+Cloudflare-controlled TLS rollout gate and Cloudflare-IP restriction can make egress
+unavailable. Failure must not enable unpinned fetch or weaken TLS. The adapter's 1 MiB
+response cap covers the entire body, including long SSE streams; clients reconnect and
+refetch when a stream ends.
 
 Agent keys are random, hashed at rest and returned once. Revocation is checked on
 each request; it does not cancel an already-running operation. Profiles deny by
@@ -45,8 +47,19 @@ Agent OAuth uses MCP protected-resource and authorization-server metadata, PKCE
 S256, explicit audience/resource binding, short-lived access tokens, rotated refresh
 tokens and revocation. Revoking an agent is checked immediately in D1; individual
 KV grant revocation may have the provider's documented cache delay (up to one
-minute). Downstream OAuth uses a separate issuer-bound grant, sealed tokens and
-single-flight refresh. No agent-token passthrough is supported. See [OAuth](docs/oauth.md).
+minute).
+
+Refresh tokens expire seven days from consent, without sliding renewal. Reuse revokes
+the grant: the gateway keeps a hash of every refresh token it issues, and one that it
+issued but that no longer works ends the whole grant, access tokens included. The
+previous token still works until its successor is first used, so a lost response isn't
+a lockout. A thief who replays it in that window displaces the client's token, and the
+client's next refresh then revokes both. Detection reads Workers KV, so a replay from
+another location can go unseen for up to about a minute. If you suspect a leak, revoke
+the agent: that takes effect on the next request.
+
+Downstream OAuth uses a separate issuer-bound grant, sealed tokens and single-flight
+refresh. No agent-token passthrough is supported. See [OAuth](docs/oauth.md).
 
 Owner passkeys require the configured RP/origin and user verification, single-use
 five-minute challenges and counter compare-and-swap. Bootstrap/recovery uses a
@@ -60,26 +73,33 @@ React escaping and visible Unicode-control rendering constrain definition conten
 ## Approval and execution guarantees
 
 Approvals bind workspace, agent, server, tool, pinned fingerprint, canonical argument
-hash and optional operation ID. Arguments are encrypted while pending and erased
-on terminal transitions. Decisions are idempotent; conflicting decisions fail.
-After a hold, policy, revocation and the live definition are checked again. Claims
-are atomic and single-use before dispatch. A crash or ambiguous downstream failure
-after a claim can consume an approval without confirming a side effect: this is
-at-most-once dispatch, not distributed exactly-once execution. Review downstream
-state before creating new intent after an uncertain result. Identical consumed
-retries cannot spend the decision again. Tombstones are retained; monitor object
-storage and budgets. Approval does not prove that the provider behaves honestly.
+hash and optional operation ID. Arguments are encrypted while pending and erased on
+terminal transitions. Decisions are idempotent; conflicting decisions fail. After a
+hold, policy, revocation and the live definition are checked again before the approval
+is spent, so a revoked agent or changed policy leaves it unspent. Claims are atomic and
+single-use before dispatch. A crash or ambiguous downstream failure after a claim can
+consume an approval without confirming a side effect: this is at-most-once dispatch, not
+distributed exactly-once execution. Review downstream state before creating new intent
+after an uncertain result. Identical consumed retries cannot spend the decision again.
+
+Agents choose their own operation IDs, so undecided approvals are capped at 16 per agent
+and 256 per workspace; past that the agent gets an error and nothing is stored. An
+approval expires after ten minutes. Its record, events and any undelivered notification
+are deleted seven days later, so export anything you need for longer. An identical call
+after that starts a new request that needs a new decision. Owner responses that carry
+decrypted arguments are always `Cache-Control: no-store`. Approval does not prove that
+the provider behaves honestly.
 
 ## Audit, exports and operations
 
-A synchronous started record precedes call execution; queue delivery completes
-records and spans idempotently. Approval state events use a durable outbox. Audit
-payloads contain IDs, safe tool names, status and argument hashes, not raw tool
-arguments/results or exception text. Hash chains detect edits only relative to a
-trusted checkpoint: they do not prevent an administrator replacing/deleting an
-entire chain. Keep independent checkpoints/backups. Full arguments appear only in
-the authenticated pending approval inbox. CSV neutralizes formula prefixes; JSON
-preserves chain verification bytes.
+A synchronous started record precedes call execution; queue delivery completes records
+and spans idempotently. Approval state events use a durable outbox. Audit payloads
+contain IDs, safe tool names, status and argument hashes keyed per workspace, not raw
+tool arguments/results or exception text. Hash chains detect edits only relative to a
+trusted checkpoint: they do not prevent an administrator replacing/deleting an entire
+chain. Keep independent checkpoints/backups. Full arguments appear only in the
+authenticated pending approval inbox. CSV neutralizes formula prefixes; JSON preserves
+chain verification bytes.
 
 Optional OTLP/webhook exports disclose tool names and opaque IDs to their configured
 receiver. They retry at least once and require receiver deduplication. HookRelay

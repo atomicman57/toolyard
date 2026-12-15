@@ -5,6 +5,8 @@ export interface Passkey {
   counter: number;
   transports: string;
 }
+/** Open sign-in challenges. Anyone may ask for one, so the table is bounded. */
+export const MAX_CHALLENGES = 128;
 export function passkeyRepositories(db: D1Database, workspace: string) {
   return {
     list: async (credential: string) =>
@@ -41,7 +43,8 @@ export function passkeyRepositories(db: D1Database, workspace: string) {
           workspace,
           value.id,
           credential,
-          value.publicKey.buffer,
+          // A copy: the array may be a view into a larger buffer.
+          value.publicKey.slice().buffer,
           value.counter,
           value.transports,
         )
@@ -61,14 +64,15 @@ export function passkeyRepositories(db: D1Database, workspace: string) {
           .bind(next, workspace, id, credential, previous)
           .run()
       ).meta.changes === 1,
+    /** False when the table is full: nothing was stored, so nothing can verify. */
     challenge: async (
       idHash: string,
       credential: string,
       challenge: string,
       purpose: string,
       expiresAt: number,
-    ) => {
-      await db.batch([
+    ): Promise<boolean> => {
+      const results = await db.batch([
         db
           .prepare(
             "DELETE FROM owner_challenges WHERE workspace_id=? AND expires_at<=?",
@@ -76,7 +80,7 @@ export function passkeyRepositories(db: D1Database, workspace: string) {
           .bind(workspace, Date.now()),
         db
           .prepare(
-            "INSERT INTO owner_challenges(workspace_id,id_hash,credential_id,challenge,purpose,expires_at) SELECT ?,?,?,?,?,? WHERE (SELECT count(*) FROM owner_challenges WHERE workspace_id=?)<128",
+            "INSERT INTO owner_challenges(workspace_id,id_hash,credential_id,challenge,purpose,expires_at) SELECT ?,?,?,?,?,? WHERE (SELECT count(*) FROM owner_challenges WHERE workspace_id=?)<?",
           )
           .bind(
             workspace,
@@ -86,8 +90,10 @@ export function passkeyRepositories(db: D1Database, workspace: string) {
             purpose,
             expiresAt,
             workspace,
+            MAX_CHALLENGES,
           ),
       ]);
+      return results[1]?.meta.changes === 1;
     },
     consume: async (idHash: string, credential: string, purpose: string) =>
       await db

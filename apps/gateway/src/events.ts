@@ -36,31 +36,34 @@ export async function journalEvent(
   );
   if (!response.ok) throw new Error("Audit unavailable");
 }
-/** Standard Webhooks-compatible HMAC: id.timestamp.payload, v1 base64. */
+/** The signing key's bytes. Standard Webhooks and HookRelay secrets are base64 after a
+ * `whsec_` prefix; anything else is raw UTF-8. Throws on a secret that can't sign.
+ */
+export function webhookKey(
+  secret: string | undefined,
+): Uint8Array<ArrayBuffer> {
+  if (!secret) throw new Error("Invalid webhook signing key");
+  if (!secret.startsWith("whsec_")) return new TextEncoder().encode(secret);
+  const encoded = secret.slice(6);
+  if (
+    !encoded ||
+    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
+      encoded,
+    )
+  )
+    throw new Error("Invalid webhook signing key");
+  return Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
+}
+/** The Standard Webhooks signature: HMAC-SHA256 of id.timestamp.payload, v1 base64. */
 export async function webhookHeaders(
   secret: string,
   id: string,
   timestamp: number,
   payload: string,
 ) {
-  // Standard Webhooks / HookRelay stores a base64 key with a whsec_ prefix.
-  // Keep explicit raw UTF-8 support for existing local configurations.
-  let bytes: Uint8Array<ArrayBuffer>;
-  if (secret.startsWith("whsec_")) {
-    const encoded = secret.slice(6);
-    if (
-      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
-        encoded,
-      ) ||
-      !encoded
-    )
-      throw new Error("Invalid webhook signing key");
-    bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
-  } else bytes = new TextEncoder().encode(secret);
-  if (!bytes.length) throw new Error("Invalid webhook signing key");
   const key = await crypto.subtle.importKey(
     "raw",
-    bytes,
+    webhookKey(secret),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],
