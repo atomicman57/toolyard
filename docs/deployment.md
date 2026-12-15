@@ -74,9 +74,29 @@ create a profile or grant any agent access by default. Owner sign-in bootstrap a
 passkey enrollment are described in [console setup](dashboard.md).
 
 Route the public MCP/OAuth/owner endpoints through the console to the gateway,
-with the same canonical origin for both. Keep `/admin` on a private route/service
-binding and route connector WebSocket upgrades directly. The console's public
-catch-all refuses `/admin`. Confirm cookies, RP and forwarded-host behavior on
+with the same canonical origin for both, and route connector WebSocket upgrades
+directly. The console reaches `/admin` over its service binding, and its public
+catch-all refuses that path. Confirm cookies, RP and forwarded-host behavior on
 that preview before exposure. See the [release checklist](release-checklist.md).
+
+### Reaching `/admin` from the CLI
+
+`toolyard login`, `servers` and `agents` call `/admin` on the canonical origin, and the
+gateway answers 421 on any other hostname, so a second private hostname does not work.
+To use them, send only that path to the gateway and restrict who can reach it:
+
+1. Add a Worker route for `<canonical host>/admin*` to the gateway. It is more specific
+   than the console's route, so it wins for that path alone.
+2. Before adding it, restrict the path to the operator's network: either a WAF custom
+   rule that blocks `/admin*` unless the source IP is on your list, or a Cloudflare
+   Access application on the path whose only policy is Bypass for those IP ranges.
+
+Do not use an Access login or service-token policy there. The CLI cannot complete a
+browser login or send `CF-Access-*` headers, and it refuses redirects, so it would fail.
+The network rule is an extra layer: the owner bearer is still required on every call.
+Check from another network that the path is blocked. If you don't need the CLI's owner
+commands, leave the route out; the console covers the same work, and `toolyard stdio`,
+`connect` and `config --origin` never call `/admin`.
+
 The prepared demo-only workflow requires an explicit main-branch dispatch and
 operator-configured guards; no automatic cloud mutation runs on PRs or pushes.

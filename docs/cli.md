@@ -16,7 +16,8 @@ toolyard connect --origin https://gateway.example --device DEVICE_ID --token-fil
 toolyard audit verify audit-rows.json WORKSPACE_ID
 ```
 
-Login verifies the owner credential before saving it. Agent issue/rotate saves the
+Login verifies the owner credential before saving it. It and the other owner commands
+need `/admin` to be reachable; see [deployment](deployment.md#reaching-admin-from-the-cli). Agent issue/rotate saves the
 one-time key privately rather than printing it. Profiles still need to be assigned
 through the owner API or dashboard. Revocation takes effect on the next request.
 The default credential backend is the native OS store through `@napi-rs/keyring`

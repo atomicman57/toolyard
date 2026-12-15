@@ -57,7 +57,7 @@ a claim that deployment, tag, release or npm publishing has occurred.
       program. Validate output caps, error redaction and default-denied tools.
 - [ ] Verify OTLP JSON ingestion and HookRelay signatures/deduplication using test
       receivers; monitor retries/DLQ, independent audit checkpoints and backup recovery.
-- [ ] Choose operational budgets, tombstone/audit storage alerts and retention policy.
+- [ ] Choose operational budgets, audit storage alerts and retention policy.
       Verify native keychain and explicit file fallback on intended CLI operating systems.
 - [ ] For demo exposure: set a new DEMO_VAULT_KEY, canonical PUBLIC_ORIGIN, fixed fake
       service binding and DEMO_ENABLED=true only in the demo project; test visitor

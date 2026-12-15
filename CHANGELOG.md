@@ -21,6 +21,20 @@
 - Synthetic one-hour isolated demo workspaces; SDK, browser, mock-OAuth, connector,
   framing and conformance-baseline tests, plus local accessibility/benchmark evidence.
 
+Behaviour to know before upgrading a source checkout:
+
+- Revoked agents and their key trail are deleted 30 days after revocation. Export what
+  you need to keep; the audit journal is not affected.
+- OAuth refresh tokens last seven days from consent, and reusing a spent one revokes
+  the grant. Agents connected through OAuth sign in again each week.
+- Approval records are deleted seven days after they expire. Undecided approvals are
+  capped at 16 per agent and 256 per workspace, and one agent can hold at most four of
+  a server's eight call slots.
+- An `APPROVAL_WEBHOOK_SECRET` that starts with `whsec_` is now base64-decoded after the
+  prefix, as Standard Webhooks specifies, instead of used as raw text. Receivers must
+  decode it the same way. Other raw secrets still work. With `APPROVAL_WEBHOOK_URL` set, a missing or
+  malformed secret keeps the gateway disabled.
+
 Production remains config-gated and disabled by default. Deployed pinned-egress and
 OpenNext middleware checks, preview demo/recording and deployment benchmarks remain
 operator gates. No deployment, npm publish, tag or release is performed by this entry.
