@@ -5,9 +5,9 @@ The gateway factory uses Hono and `agents/mcp/server`'s stateless
 Origin validation remains in the Agents handler; private zero-TTL list hints and
 HTTP `Cache-Control: no-store` prevent sharing agent-specific catalogs.
 
-The default Worker entry returns 503 until owner issue [#2](https://github.com/atomicman57/toolyard/issues/2)
-supplies the injected core contracts. There is no production policy/naming test
-double. The gateway currently supports one enabled bearer HTTP server per scope.
+Naming, fingerprints and policy come from `@toolyard/core`
+([ADR-0004](adr/0004-core-semantics.md)). The default Worker entry returns 503 until
+OAuth, approvals and the egress adapter are composed. The gateway currently supports one enabled bearer HTTP server per scope.
 It lists/calls through the official SDK client, decrypting the downstream bearer
 from the vault in memory, with no agent-token or client-metadata passthrough.
 Approval decisions remain hidden/fail closed pending owner issue

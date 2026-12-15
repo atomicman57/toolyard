@@ -36,7 +36,7 @@ async function rpc(
   return { status: response.status, payload };
 }
 beforeAll(async () => {
-  sandbox = await registryHarness(true);
+  sandbox = await registryHarness();
   const synced = await admin("/servers/fake/sync");
   expect(synced.status).toBe(200);
   for (const tool of (await synced.json()) as Array<{

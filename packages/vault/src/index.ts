@@ -30,7 +30,7 @@ function aad(
 ): Uint8Array<ArrayBuffer> {
   if (!context.workspaceId || !context.serverId || !context.field)
     throw new VaultError();
-  // Fixed-position tuple, not a policy/canonical-JSON implementation (core issue #2).
+  // A fixed-position tuple of strings and an integer needs no canonicalization.
   return encoder.encode(
     JSON.stringify([
       "toolyard-vault-v1",

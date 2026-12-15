@@ -43,6 +43,13 @@
       "when": 1797293723566,
       "tag": "0005_neat_cerise",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797345327330,
+      "tag": "0006_dazzling_bastion",
+      "breakpoints": true
     }
   ]
 }

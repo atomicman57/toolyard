@@ -1,10 +1,10 @@
 # Registry, pinning and change delivery
 
 The gateway factory and `RegistryCoordinator` require trusted composition. The
-production Worker and coordinator still fail closed until owner core issue #2
-supplies naming, policy and canonical fingerprints, and the owner supplies a
+production Worker and coordinator still fail closed until the owner supplies a
 verified address-pinning egress adapter, vault keyring and admin-session verifier.
-No runtime implementation of core, OAuth or action approvals is included here.
+Canonical fingerprints, names, risk and policy come from `@toolyard/core`
+([ADR-0004](adr/0004-core-semantics.md)).
 Definition approval below is registry administration, not action approval (#4).
 
 Registry mode is chosen at composition (`createGateway({ registry: { core } })`),
@@ -30,6 +30,7 @@ bearer HTTP only. Unsupported connector/OAuth registrations fail explicitly.
 | Discover and synchronize definitions            | POST `/admin/servers/:id/sync`                               |
 | Review current definition and approved baseline | GET `/admin/tools`                                           |
 | Approve exact observed version                  | POST `/admin/servers/:id/approve` with `name`, `fingerprint` |
+| Set a tool's risk, or clear it with null        | POST `/admin/servers/:id/risk` with `name`, `risk`           |
 
 New and changed tools are quarantined. An immutable `tool_versions` history and
 current `tool_catalog` store the allow-listed definition and owner fingerprint.
@@ -40,7 +41,12 @@ lose approval, including on reappearance. Agents are served the approved
 definition text, never the latest observation, and only while the approved
 fingerprint still equals the current one.
 
-Any URL change clears the server's catalog and health in the same D1 batch as the
+A tool's `risk` is `read`, `write`, `destructive`, `money` or `message`. Until the
+owner sets it, `GET /admin/tools` reports null and policy guesses from the
+annotations. The setting survives the tool disappearing and coming back. Set it
+while reviewing a definition: a wildcard allow covers only `read` tools.
+
+Any URL change clears the server's catalog, risk settings and health in the same D1 batch as the
 update. A change of origin (scheme, host or port), including a switch to a
 connector, also deletes the server's stored secrets in that batch, so a credential
 issued for one host can never be sent to another. The PATCH response reports
@@ -107,5 +113,4 @@ calls a server or catalog write.
 `pnpm check` verifies two independent gateway Workers sharing a real Durable
 Object and D1: quarantine, exact/stale approvals, approved baseline, cross-isolate
 legacy/modern fan-out, both upstream notification protocols, workspace isolation,
-and health/circuit recovery. All fixtures and fingerprint doubles are synthetic;
-they neither implement nor certify owner core algorithms.
+and health/circuit recovery. All upstreams and credentials are synthetic.

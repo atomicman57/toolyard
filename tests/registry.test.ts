@@ -14,7 +14,7 @@ const request = (...args: Parameters<Sandbox["request"]>) =>
 const admin = (...args: Parameters<Sandbox["admin"]>) => sandbox.admin(...args);
 const list = (...args: Parameters<Sandbox["list"]>) => sandbox.list(...args);
 beforeAll(async () => {
-  sandbox = await registryHarness();
+  sandbox = await registryHarness({ grantDefaultAgent: true });
   db = sandbox.db;
   mf = sandbox.mf;
 }, 30000);
@@ -355,6 +355,40 @@ describe("registry review follow-ups", () => {
       await admin("/servers/fake", { enabled: "yes" }, "PATCH"),
     ])
       expect(response.status).toBe(400);
+  });
+  it("keeps the owner's risk while a tool is gone, and drops it when the URL moves", async () => {
+    const repo = repositories(db, workspaceScope("workspace-a"));
+    const risk = async () =>
+      (await repo.catalog.list("fake")).find((tool) => tool.name === "echo")
+        ?.risk;
+    await admin("/servers/fake/sync");
+    for (const body of [
+      { name: "echo" },
+      { name: "echo", risk: "harmless" },
+      { risk: "money" },
+    ])
+      expect((await admin("/servers/fake/risk", body)).status).toBe(400);
+    expect(
+      (await admin("/servers/fake/risk", { name: "missing", risk: "money" }))
+        .status,
+    ).toBe(404);
+    expect(
+      (await admin("/servers/fake/risk", { name: "echo", risk: "money" }))
+        .status,
+    ).toBe(200);
+    expect(await risk()).toBe("money");
+    await repo.catalog.sync("fake", [], Date.now());
+    expect(await risk()).toBeUndefined();
+    await admin("/servers/fake/sync");
+    expect(await risk()).toBe("money");
+    await admin(
+      "/servers/fake",
+      { url: "https://fake.example/mcp?v=2" },
+      "PATCH",
+    );
+    await admin("/servers/fake/sync");
+    expect(await risk()).toBeNull();
+    await admin("/servers/fake", { url: "https://fake.example/mcp" }, "PATCH");
   });
   it("rate-limits admin routes per client and spends the strict budget on failures", async () => {
     const limitedClient = await request("/admin/servers", {

@@ -27,6 +27,7 @@
     "@vitest/coverage-v8": "5.1.2",
     "drizzle-kit": "0.31.11",
     "esbuild": "0.28.2",
+    "fast-check": "4.11.0",
     "miniflare": "5.20261208.1",
     "turbo": "2.11.14",
     "typescript": "7.0.2",

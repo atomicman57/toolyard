@@ -16,8 +16,8 @@ Turborepo package typechecks, root tooling typechecks, Vitest with V8 coverage, 
 `pnpm audit:deps` is available locally and is non-blocking in CI.
 
 The db/vault packages implement scoped local D1 storage and WebCrypto encryption.
-The gateway/proxy use the official MCP SDK through injected type-only core
-contracts. The default Worker fails closed until owner issue #2 is composed.
+The gateway and proxy use the official MCP SDK with decisions from `@toolyard/core`.
+The default Worker fails closed until it is composed.
 Other apps/packages remain private placeholders; nothing is published or deployed. Platform types are deliberately opt-in: pure core
 has neither Node nor Workers globals. Shared compiler regression tests exercise
 strict null checks, checked indexing, exact optional properties, and implicit any,
@@ -26,15 +26,16 @@ imports, including a valid narrowed program so a broken compiler cannot pass by 
 everything. These are tooling tests, not application/security/conformance tests.
 
 Coverage reports go to `coverage/`. Storage and vault regressions run with local
-Miniflare D1 and WebCrypto. PR 2 must add core behavior/property tests and an
-enforced 100% branch threshold once executable core code exists.
+Miniflare D1 and WebCrypto. `packages/core` must keep
+100% coverage; `vitest.config.ts` enforces it. Its property tests use fast-check,
+which prints the seed and path needed to replay a failure.
 
 ## Package boundaries and future CI
 
 The layout follows the planned apps/{gateway,dashboard,demo-servers} and
 packages/{core,db,vault,proxy,telemetry,cli,testkit,config} boundaries. Dependencies
 will be declared with `workspace:*` as implementations are introduced. Do not
-predefine the owner's PR 2/7/8 contracts without a concrete consumer.
+predefine contracts without a concrete consumer.
 
 Gateway: Workers, Hono and MCP SDK; storage: D1/Drizzle; coordination: Durable
 Objects; events: Queues; dashboard: Next.js 16 via OpenNext over a service binding.

@@ -160,6 +160,31 @@ export const toolCatalog = sqliteTable(
     }).onDelete("cascade"),
   ],
 );
+/** The owner's risk classification. Kept apart from the catalog so an upstream
+ * can't shed it by dropping a tool and adding it back.
+ */
+export const toolRisks = sqliteTable(
+  "tool_risks",
+  {
+    workspaceId: text("workspace_id").notNull(),
+    serverId: text("server_id").notNull(),
+    name: text("name").notNull(),
+    risk: text("risk", {
+      enum: ["read", "write", "destructive", "money", "message"],
+    }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.serverId, t.name] }),
+    foreignKey({
+      columns: [t.workspaceId, t.serverId],
+      foreignColumns: [servers.workspaceId, servers.id],
+    }).onDelete("cascade"),
+    check(
+      "tool_risk",
+      sql`${t.risk} in ('read','write','destructive','money','message')`,
+    ),
+  ],
+);
 export const serverHealth = sqliteTable(
   "server_health",
   {

@@ -1,10 +1,9 @@
 # @toolyard/core
 
-Reserved for the owner's pure TypeScript implementation in
-[issue #2](https://github.com/atomicman57/toolyard/issues/2).
+Pure TypeScript with no I/O, dependencies or platform globals: canonical JSON,
+exposed tool names, definition fingerprints, risk defaults and the policy engine.
+[ADR-0004](../../docs/adr/0004-core-semantics.md) records the semantics and the
+precedence table.
 
-The current entry exports **types only** for the gateway's concrete naming and
-policy dependencies. Callers inject the implementation and fail closed without
-it. No canonical JSON, fingerprints, naming algorithm, policy precedence or risk
-defaults are implemented here. Test doubles live only in test fixtures. The owner
-implementation must add the planned branch-coverage gate and property tests.
+`vitest.config.ts` enforces 100% coverage for this package. `tests/core.test.ts`
+holds the precedence table, the hash vectors and the property tests.

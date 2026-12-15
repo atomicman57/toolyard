@@ -10,10 +10,10 @@ import production from "../apps/gateway/src/index";
 
 const source = new URL("../apps/gateway/src/", import.meta.url);
 
-/** The production Worker entry must refuse traffic until it is composed with the
- * owner's core (#2) and a PinnedEgress adapter that passes `checkPinnedEgress`
+/** The production Worker entry must refuse traffic until it is composed with
+ * OAuth (#3), approvals (#4) and a PinnedEgress adapter that passes `checkPinnedEgress`
  * from @toolyard/testkit (docs/adr/0003-pinned-egress-adapter.md). Whoever wires
- * either one must replace this tripwire with a test of the composed entry and a
+ * any of them must replace this tripwire with a test of the composed entry and a
  * harness run of that exact adapter, in the same change.
  */
 describe("production gateway entry", () => {

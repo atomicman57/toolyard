@@ -36,6 +36,23 @@ describe("tools through the official MCP SDK", () => {
       client.callTool({ name: "demo__blocked", arguments: {} }),
     ).rejects.toThrow("Tool not found");
   });
+  it("doesn't let a wildcard allow a tool that isn't known to be read-only", async () => {
+    const agent = await gateway.issueAgent("Wildcard", [
+      { toolGlob: "*", effect: "allow" },
+    ]);
+    const client = await gateway.connect(agent.key);
+    const call = () =>
+      client.callTool({ name: "demo__echo", arguments: { message: "x" } });
+    await expect(call()).rejects.toThrow("Tool not found");
+    // The fixture sends no annotations, so only the owner can say it is a read.
+    await gateway.admin("/servers/fake/risk", { name: "echo", risk: "read" });
+    try {
+      expect((await call()).content).toEqual([{ type: "text", text: "x" }]);
+    } finally {
+      await gateway.admin("/servers/fake/risk", { name: "echo", risk: null });
+    }
+    await expect(call()).rejects.toThrow("Tool not found");
+  });
   it("gives an agent without a profile nothing", async () => {
     const agent = await gateway.admin<{ key: string }>("/agents", {
       name: "No profile",

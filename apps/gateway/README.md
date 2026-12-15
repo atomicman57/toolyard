@@ -6,11 +6,9 @@ vault. See [protocol support](../../docs/protocol-support.md) for tests and prec
 gaps. `pnpm check` runs local workerd/D1 integration and official conformance with
 an explicit baseline; nothing is deployed.
 
-`createGateway` requires trusted workspace scope, a versioned keyring, and owner
-issue [#2](https://github.com/atomicman57/toolyard/issues/2)'s implementation of the
-type-only `GatewayCore`. The default Worker deliberately returns 503 until that
-composition exists. Fake naming/policy lives only in tests. OAuth and approval
-logic are reserved for owner issues #3 and #4.
+`createGateway` requires a trusted workspace scope, a versioned keyring, a pinned
+egress adapter and `core` from `@toolyard/core`. The default Worker deliberately
+returns 503 until that composition exists.
 
 The Wrangler file intentionally configures only the fail-closed entry and the
 pre-auth rate limiter; it contains no account identifiers or deployment secrets.

@@ -5,10 +5,14 @@ export interface CatalogDefinition {
   readonly fingerprint: string;
   readonly definition: string;
 }
+/** Mirrors `Risk` in @toolyard/core, which this package doesn't depend on. */
+export type StoredRisk = "read" | "write" | "destructive" | "money" | "message";
 export interface CatalogRow extends CatalogDefinition {
   readonly serverId: string;
   readonly approvedFingerprint: string | null;
   readonly approvedDefinition: string | null;
+  /** Set by the owner; null means it is guessed from the annotations. */
+  readonly risk: StoredRisk | null;
 }
 export interface ServerHealth {
   readonly serverId: string;
@@ -30,7 +34,9 @@ export function registryRepositories(db: D1Database, workspace: string) {
   return {
     async list(serverId?: string): Promise<CatalogRow[]> {
       const result = await statement(
-        `SELECT server_id AS serverId, name, fingerprint, definition, approved_fingerprint AS approvedFingerprint, approved_definition AS approvedDefinition FROM tool_catalog WHERE workspace_id = ? ${serverId ? "AND server_id = ?" : ""} ORDER BY server_id, name`,
+        `SELECT c.server_id AS serverId, c.name, c.fingerprint, c.definition, c.approved_fingerprint AS approvedFingerprint, c.approved_definition AS approvedDefinition, r.risk
+        FROM tool_catalog c LEFT JOIN tool_risks r ON r.workspace_id = c.workspace_id AND r.server_id = c.server_id AND r.name = c.name
+        WHERE c.workspace_id = ? ${serverId ? "AND c.server_id = ?" : ""} ORDER BY c.server_id, c.name`,
         workspace,
         ...(serverId ? [serverId] : []),
       ).all<CatalogRow>();
@@ -137,6 +143,38 @@ export function registryRepositories(db: D1Database, workspace: string) {
         fingerprint,
       ).run();
       return result.meta.changes === 1;
+    },
+    /** Sets the owner's risk for a tool in the current catalog, or clears it with
+     * null. False when the catalog has no such tool.
+     */
+    async setRisk(
+      serverId: string,
+      name: string,
+      risk: StoredRisk | null,
+    ): Promise<boolean> {
+      const known = await statement(
+        "SELECT 1 AS found FROM tool_catalog WHERE workspace_id=? AND server_id=? AND name=?",
+        workspace,
+        serverId,
+        name,
+      ).first();
+      if (!known) return false;
+      await (risk === null
+        ? statement(
+            "DELETE FROM tool_risks WHERE workspace_id=? AND server_id=? AND name=?",
+            workspace,
+            serverId,
+            name,
+          )
+        : statement(
+            "INSERT INTO tool_risks (workspace_id,server_id,name,risk) VALUES (?,?,?,?) ON CONFLICT(workspace_id,server_id,name) DO UPDATE SET risk=excluded.risk",
+            workspace,
+            serverId,
+            name,
+            risk,
+          )
+      ).run();
+      return true;
     },
     async health(serverId: string): Promise<ServerHealth | null> {
       return statement(

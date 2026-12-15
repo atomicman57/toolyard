@@ -17,6 +17,7 @@ import {
 } from "../packages/db/src/index";
 import { vault } from "../packages/vault/src/index";
 
+import { grantFakeTools } from "./registry-harness";
 import { runConformance } from "./run-conformance";
 
 const token = `ty_test_${"a".repeat(43)}`;
@@ -127,6 +128,7 @@ beforeAll(async () => {
       keyPrefix: key.slice(0, 12),
       createdAt: 1,
     });
+  await grantFakeTools(repo, "allowed-agent");
   await repositories(db, workspaceScope("workspace-b")).agents.create({
     id: "other",
     name: "Fake other",
@@ -279,7 +281,7 @@ describe("Worker gateway over real MCP HTTP", () => {
       await sdk.close();
     }
   });
-  it("ships a production entry that fails closed while core issue #2 is unimplemented", async () => {
+  it("ships a production entry that fails closed until it is composed", async () => {
     const response = await localFetch("http://localhost/__production/mcp", {
       method: "POST",
     });
