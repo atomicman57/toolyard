@@ -15,7 +15,8 @@
     "test:watch": "vitest",
     "audit:deps": "pnpm audit --audit-level high",
     "build": "turbo run build",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
@@ -30,7 +31,8 @@
     "turbo": "2.11.14",
     "typescript": "7.0.2",
     "typescript-api": "npm:typescript@5.9.3",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "wrangler": "^4.173.1"
   },
   "type": "module",
   "license": "MIT"

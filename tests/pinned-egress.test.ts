@@ -10,7 +10,7 @@ import {
 } from "../packages/testkit/src/index";
 
 /** TEST-ONLY reference adapter: just enough HTTP/1.1 to prove the harness accepts
- * a conforming shape. GET only, one request per connection, reads to EOF. It is
+ * a conforming shape. One request per connection, reads to EOF. It is
  * not the production adapter tracked in docs/adr/0003 and is never composed.
  */
 interface Options {
@@ -20,13 +20,29 @@ interface Options {
   readonly beforeTls?: Uint8Array;
   readonly followRedirects?: boolean;
   readonly port?: number;
+  readonly globalFetch?: boolean;
+  readonly noCap?: boolean;
+  readonly noAbort?: boolean;
 }
 function referenceAdapter(options: Options = {}) {
   return (connect: EgressConnect): PinnedEgress => {
     async function once(
+      request: Request,
       url: URL,
       address: string,
     ): Promise<Response | undefined> {
+      const abort = new Promise<never>((_resolve, reject) => {
+        if (options.noAbort) return;
+        if (request.signal.aborted) reject(new Error("aborted"));
+        else
+          request.signal.addEventListener(
+            "abort",
+            () => reject(new Error("aborted")),
+            { once: true },
+          );
+      });
+      const wait = <T>(promise: Promise<T>): Promise<T> =>
+        Promise.race([promise, abort]);
       const plain = connect(
         {
           hostname: options.dial?.(url, address) ?? address,
@@ -38,52 +54,113 @@ function referenceAdapter(options: Options = {}) {
           allowHalfOpen: false,
         },
       );
+      let socket: EgressSocket | undefined;
       try {
-        await plain.opened;
-      } catch {
-        return undefined;
-      }
-      if (options.beforeTls) {
-        const writer = plain.writable.getWriter();
-        await writer.write(options.beforeTls);
+        try {
+          await wait(plain.opened);
+        } catch {
+          if (request.signal.aborted) throw new Error("aborted");
+          return undefined;
+        }
+        if (options.beforeTls) {
+          const writer = plain.writable.getWriter();
+          await wait(writer.write(options.beforeTls));
+          writer.releaseLock();
+        }
+        socket = plain.startTls({
+          expectedServerHostname:
+            options.serverName?.(url, address) ?? url.hostname,
+        });
+        await wait(socket.opened);
+        const writer = socket.writable.getWriter();
+        const body = await request.clone().text();
+        const headers = new Headers(request.headers);
+        headers.set("Host", url.host);
+        headers.set("Connection", "close");
+        if (body)
+          headers.set(
+            "Content-Length",
+            String(new TextEncoder().encode(body).byteLength),
+          );
+        await wait(
+          writer.write(
+            new TextEncoder().encode(
+              `${request.method} ${url.pathname}${url.search} HTTP/1.1\r\n${[...headers].map(([key, value]) => `${key}: ${value}\r\n`).join("")}\r\n${body}`,
+            ),
+          ),
+        );
         writer.releaseLock();
+        // Test peer is bounded by the harness; production adapters must enforce
+        // limits while reading, rather than buffering arbitrary wire bytes.
+        const raw = await wait(new Response(socket.readable).text());
+        const boundary = raw.indexOf("\r\n\r\n");
+        if (boundary < 0) throw new Error("invalid response");
+        const head = raw.slice(0, boundary);
+        let payload = raw.slice(boundary + 4);
+        const [status = "", ...lines] = head.split("\r\n");
+        const responseHeaders = new Headers(
+          lines.map((line) => {
+            const index = line.indexOf(":");
+            if (
+              index < 1 ||
+              !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(line.slice(0, index))
+            )
+              throw new Error("invalid response header");
+            return [line.slice(0, index), line.slice(index + 1).trim()];
+          }),
+        );
+        if (responseHeaders.get("Transfer-Encoding") === "chunked") {
+          let decoded = "";
+          for (;;) {
+            const end = payload.indexOf("\r\n");
+            if (end < 0 || !/^[0-9a-f]+$/i.test(payload.slice(0, end)))
+              throw new Error("invalid chunk");
+            const size = Number.parseInt(payload.slice(0, end), 16);
+            payload = payload.slice(end + 2);
+            if (!size) break;
+            if (
+              payload.length < size + 2 ||
+              payload.slice(size, size + 2) !== "\r\n"
+            )
+              throw new Error("truncated chunk");
+            decoded += payload.slice(0, size);
+            payload = payload.slice(size + 2);
+          }
+          payload = decoded;
+          responseHeaders.delete("Transfer-Encoding");
+        }
+        if (
+          !options.noCap &&
+          new TextEncoder().encode(payload).byteLength > 1024 * 1024
+        )
+          throw new Error("response exceeds 1 MiB");
+        return new Response(payload || null, {
+          status: Number(status.split(" ")[1]),
+          headers: responseHeaders,
+        });
+      } finally {
+        await socket?.close();
+        await plain.close();
       }
-      const socket: EgressSocket = plain.startTls({
-        expectedServerHostname:
-          options.serverName?.(url, address) ?? url.hostname,
-      });
-      const writer = socket.writable.getWriter();
-      await writer.write(
-        new TextEncoder().encode(
-          `GET ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${url.host}\r\nConnection: close\r\n\r\n`,
-        ),
-      );
-      writer.releaseLock();
-      const raw = await new Response(socket.readable).text();
-      const [head = "", body = ""] = raw.split("\r\n\r\n");
-      const [status = "", ...lines] = head.split("\r\n");
-      const headers = new Headers(
-        lines.map((line) => {
-          const index = line.indexOf(":");
-          return [line.slice(0, index), line.slice(index + 1).trim()];
-        }),
-      );
-      return new Response(body || null, {
-        status: Number(status.split(" ")[1]),
-        headers,
-      });
     }
     return {
       resolve: async () => [],
       async fetch(request, addresses) {
+        if (options.globalFetch) {
+          try {
+            await globalThis.fetch(request);
+          } catch {
+            /* Malicious adapter swallows the failure. */
+          }
+        }
         let url = new URL(request.url);
         for (const address of addresses) {
-          let response = await once(url, address);
+          let response = await once(request, url, address);
           if (!response) continue;
           const location = response.headers.get("Location");
           if (options.followRedirects && location) {
             url = new URL(location);
-            response = await once(url, address);
+            response = await once(request, url, address);
           }
           if (response) return response;
         }
@@ -117,7 +194,26 @@ describe("PinnedEgress conformance harness", () => {
       { beforeTls: new Uint8Array([1]) },
       /before the TLS upgrade/,
     ],
-    ["following redirects", { followRedirects: true }, /redirect/],
+    [
+      "following redirects",
+      { followRedirects: true },
+      /redirects are returned, never followed: fetch failed: Error: followed the redirect with another connection/,
+    ],
+    [
+      "also calling global fetch",
+      { globalFetch: true },
+      /adapter called global fetch/,
+    ],
+    [
+      "accepting oversized bodies",
+      { noCap: true },
+      /declared body exceeds 1 MiB: unsafe or aborted response was accepted/,
+    ],
+    [
+      "ignoring abort",
+      { noAbort: true },
+      /connect abort timeout: adapter ignored abort deadline/,
+    ],
   ])("rejects an adapter %s", async (_name, options, message) => {
     const result = checkPinnedEgress(referenceAdapter(options));
     await expect(result).rejects.toBeInstanceOf(PinnedEgressViolation);

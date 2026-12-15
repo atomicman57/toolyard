@@ -36,7 +36,11 @@ be tested without the runtime. `checkPinnedEgress` in `@toolyard/testkit`
 observes every connection and fails if the adapter dials outside the supplied
 set, uses another port, skips STARTTLS, names the wrong TLS server, writes
 before the upgrade, alters the response, or follows a redirect. An adapter must
-pass it before it is composed. `tests/production-entry.test.ts` is a tripwire
+pass it before it is composed. It also checks POST bodies and Authorization,
+request-target CRLF safety, malformed response headers, chunk decoding, the
+1 MiB cap, cancellation during connect/handshake/read, and any extra global
+`fetch` call. Run harness invocations sequentially because its global fetch
+tripwire is process-wide. See [the local e2e walkthrough](../e2e.md). `tests/production-entry.test.ts` is a tripwire
 that fails if the production entry is composed before that happens.
 
 ## API verification (2026-12-15)
