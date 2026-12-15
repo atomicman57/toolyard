@@ -67,6 +67,7 @@ export interface GatewayBindings {
   AUTH_LIMITER: RateLimiter;
   /** Looser: charged per authenticated agent, independent of client address. */
   AGENT_LIMITER: RateLimiter;
+  TOOL_LIMITER?: RateLimiter;
 }
 /** Matches the `period` of every limiter in wrangler.jsonc. */
 export const RATE_LIMIT_PERIOD_SECONDS = 60;
@@ -84,6 +85,7 @@ export interface GatewayDependencies {
   /** OAuth 2.1 sign-in for agents, beside API keys. Without it only keys work. */
   readonly oauth?: AgentOAuth;
   readonly audit?: boolean;
+  readonly toolLimits?: boolean;
   readonly approvals?: { readonly holdMs?: number };
   readonly authenticateAdmin?: (
     request: Request,
@@ -197,33 +199,69 @@ export function createGateway(dependencies: GatewayDependencies) {
         operation(
           {
             call: async (name, args) => {
-              const parent = current().trace;
-              if (!parent) return connection.remote.call(name, args);
-              const span: Span = {
-                traceId: parent.traceId,
-                spanId: crypto.randomUUID().replaceAll("-", "").slice(0, 16),
-                parentSpanId: parent.spanId,
-                name: `execute_tool ${name}`,
-                kind: 3,
-                startMs: Date.now(),
-                endMs: Date.now(),
-                tool: dependencies.core.exposedName(
-                  connection.server.slug,
-                  name,
-                ),
-                error: true,
-              };
+              const namespace = current().registry;
+              let leaseId: string | undefined;
+              if (registry && namespace) {
+                const until = Date.now() + 2000;
+                for (;;) {
+                  current().request.signal.throwIfAborted();
+                  const lease = await registryRequest(
+                    namespace,
+                    dependencies.scope.workspaceId,
+                    "/leases",
+                    "POST",
+                    JSON.stringify({ serverId: connection.server.id }),
+                  );
+                  if (lease.ok) {
+                    leaseId = ((await lease.json()) as { id: string }).id;
+                    break;
+                  }
+                  if (lease.status !== 429 || Date.now() >= until)
+                    throw new Error("Server busy");
+                  await new Promise((resolve) => setTimeout(resolve, 25));
+                }
+              }
               try {
-                const result = await connection.remote.call(
-                  name,
-                  args,
-                  `00-${span.traceId}-${span.spanId}-01`,
-                );
-                span.error = result.isError === true;
-                return result;
+                const parent = current().trace;
+                if (!parent) return await connection.remote.call(name, args);
+                const span: Span = {
+                  traceId: parent.traceId,
+                  spanId: crypto.randomUUID().replaceAll("-", "").slice(0, 16),
+                  parentSpanId: parent.spanId,
+                  name: `execute_tool ${name}`,
+                  kind: 3,
+                  startMs: Date.now(),
+                  endMs: Date.now(),
+                  tool: dependencies.core.exposedName(
+                    connection.server.slug,
+                    name,
+                  ),
+                  error: true,
+                };
+                try {
+                  const result = await connection.remote.call(
+                    name,
+                    args,
+                    `00-${span.traceId}-${span.spanId}-01`,
+                  );
+                  span.error = result.isError === true;
+                  return result;
+                } finally {
+                  span.endMs = Date.now();
+                  current().spans.push(span);
+                }
               } finally {
-                span.endMs = Date.now();
-                current().spans.push(span);
+                if (leaseId && namespace)
+                  await registryRequest(
+                    namespace,
+                    dependencies.scope.workspaceId,
+                    "/leases",
+                    "POST",
+                    JSON.stringify({
+                      serverId: connection.server.id,
+                      release: leaseId,
+                    }),
+                  );
               }
             },
             list: async () => {
@@ -609,7 +647,12 @@ export function createGateway(dependencies: GatewayDependencies) {
     if (body && new TextEncoder().encode(body).length > MAX_ARGUMENT_BYTES)
       return context.json({ error: "body_too_large" }, 413);
     const path = new URL(context.req.url).pathname.slice("/admin".length);
-    if (path === "/events" || path.startsWith("/events/"))
+    if (
+      path === "/events" ||
+      path.startsWith("/events/") ||
+      path === "/leases" ||
+      path.startsWith("/leases/")
+    )
       return context.json({ error: "not_found" }, 404);
     if (path === "/approvals" || path.startsWith("/approvals/")) {
       if (!dependencies.approvals || !context.env.APPROVALS)
@@ -792,7 +835,10 @@ export function createGateway(dependencies: GatewayDependencies) {
       | {
           method?: unknown;
           id?: unknown;
-          params?: { notifications?: { toolsListChanged?: unknown } };
+          params?: {
+            name?: unknown;
+            notifications?: { toolsListChanged?: unknown };
+          };
         }
       | undefined;
     if (context.req.method === "POST") {
@@ -826,6 +872,21 @@ export function createGateway(dependencies: GatewayDependencies) {
       } catch {
         return context.json({ error: "invalid_json" }, 400);
       }
+    }
+    if (dependencies.toolLimits && rpc?.method === "tools/call") {
+      const name = rpc.params?.name;
+      if (typeof name !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(name))
+        return context.json({ error: "invalid_request" }, 400);
+      if (!context.env.TOOL_LIMITER)
+        return context.json({ error: "limiter_unavailable" }, 503);
+      if (
+        !(
+          await context.env.TOOL_LIMITER.limit({
+            key: `${dependencies.scope.workspaceId}:${agent.id}:${name}`,
+          })
+        ).success
+      )
+        return limited(context);
     }
     if (registry && !context.env.REGISTRY)
       return context.json({ error: "registry_unavailable" }, 503);

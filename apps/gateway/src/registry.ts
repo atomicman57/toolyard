@@ -476,6 +476,47 @@ export class RegistryCoordinator {
       if (oauth) return oauth;
       return await this.serialize(async () => {
         const repo = this.repo();
+        if (segments[0] === "leases" && request.method === "POST") {
+          const body = (await json(request)) as {
+            serverId?: unknown;
+            release?: unknown;
+          };
+          if (
+            typeof body.serverId !== "string" ||
+            !/^[a-zA-Z0-9_-]{1,64}$/.test(body.serverId)
+          )
+            throw new InvalidRequest();
+          const key = `leases:${body.serverId}`;
+          const now = Date.now();
+          const active = (
+            (await this.ctx.storage.get<
+              Array<{ id: string; expiresAt: number }>
+            >(key)) ?? []
+          ).filter((item) => item.expiresAt > now);
+          if (body.release !== undefined) {
+            if (typeof body.release !== "string") throw new InvalidRequest();
+            await this.ctx.storage.put(
+              key,
+              active.filter((item) => item.id !== body.release),
+            );
+            return Response.json({ released: true }, { headers });
+          }
+          const server = await repo.servers.get(body.serverId);
+          if (!server?.enabled)
+            return Response.json(
+              { error: "server_unavailable" },
+              { status: 404, headers },
+            );
+          if (active.length >= 8)
+            return Response.json(
+              { error: "server_busy" },
+              { status: 429, headers },
+            );
+          const id = crypto.randomUUID();
+          active.push({ id, expiresAt: now + 35_000 });
+          await this.ctx.storage.put(key, active);
+          return Response.json({ id }, { headers });
+        }
         if (segments[0] === "events" && request.method === "POST") {
           const event = await json(request);
           if (!validEvent(event)) throw new InvalidRequest();

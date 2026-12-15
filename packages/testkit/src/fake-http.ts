@@ -151,6 +151,32 @@ export default {
       return excessive.fetch(request);
     if (new URL(request.url).pathname === "/large")
       return largeResult.fetch(request);
+    if (url.pathname === "/invalid-output") return invalidOutput.fetch(request);
     return handler.fetch(request);
   },
 };
+
+const invalidOutput = createMcpHandler(() => {
+  const server = new Server(
+    { name: "invalid-output", version: "0.0.0" },
+    { capabilities: { tools: {} } },
+  );
+  server.setRequestHandler("tools/list", async () => ({
+    tools: [
+      {
+        name: "bad",
+        inputSchema: { type: "object" },
+        outputSchema: {
+          type: "object",
+          properties: { count: { type: "number" } },
+          required: ["count"],
+        },
+      },
+    ],
+  }));
+  server.setRequestHandler("tools/call", async () => ({
+    content: [{ type: "text", text: "synthetic" }],
+    structuredContent: { count: "wrong-type" },
+  }));
+  return server;
+});
