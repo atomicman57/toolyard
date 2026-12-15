@@ -328,8 +328,31 @@ describe("profile and key lifecycle review follow-ups", () => {
     expect(next.id).toBe(subject.id);
     expect(next.key).toMatch(/^ty_live_[A-Za-z0-9_-]{43}$/);
     expect(next.key).not.toBe(subject.key);
-    // Streams opened with the old key end at once.
-    expect((await reader.read()).done).toBe(true);
+    // Closing a stream preserves already buffered invalidations from earlier
+    // profile writes. Drain those frames, but still require prompt closure.
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        (async () => {
+          for (;;) {
+            const chunk = await reader.read();
+            if (chunk.done) return;
+            expect(new TextDecoder().decode(chunk.value)).toContain(
+              "notifications/tools/list_changed",
+            );
+          }
+        })(),
+        new Promise<never>((_resolve, reject) => {
+          deadline = setTimeout(
+            () => reject(new Error("rotated stream did not close")),
+            3000,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(deadline);
+      await reader.cancel();
+    }
     expect((await rpc(subject.key, "tools/list")).status).toBe(401);
     expect((await rpc(next.key, "tools/list")).status).toBe(200);
     expect((await admin(`/agents/${subject.id}/revoke`)).status).toBe(200);
