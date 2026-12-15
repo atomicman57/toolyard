@@ -1,3 +1,5 @@
+-- D1 keeps foreign keys enabled. Back up children without an FK before rebuilding
+-- their parent; otherwise DROP servers cascades and destroys vault envelopes.
 CREATE TABLE `__secrets_backup` AS SELECT * FROM `secrets`;--> statement-breakpoint
 DROP TABLE `secrets`;--> statement-breakpoint
 CREATE TABLE `__new_servers` (

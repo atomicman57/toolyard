@@ -47,9 +47,14 @@ issued for one host can never be sent to another. The PATCH response reports
 `credentialCleared: true`, and the credential must be stored again for the new
 endpoint. Renaming or disabling never validates the stored URL, so a legacy
 unsafe row can always be taken offline. Enabling, or writing a new URL, does.
+The update is a compare-and-swap on the URL it read: if a concurrent write moved
+the endpoint first, nothing is written and PATCH answers 409 `conflict`; re-read
+and retry.
 
 A workspace is capped at 64 servers, 256 current tools and 1 MiB of definitions.
-`tool_versions` keeps the newest 16 observed definitions per tool. The approved
+`tool_versions` keeps the 16 most recently observed definitions per tool; seeing a
+known definition again (for example after a revert) refreshes its `observed_at`,
+so it is not pruned as the oldest. The approved
 baseline lives on the catalog row, so pruning never loses it.
 
 Only enabled servers' approved current versions enter agent catalogs, through
@@ -72,13 +77,20 @@ The fan-out is deliberately not an isolate-local SDK notifier.
 There are at most 128 streams per workspace and 4 per agent, each lasting at most
 60 seconds. A stream holds at most 16 undelivered frames; a consumer that falls
 that far behind is closed rather than buffered. Revocation is checked for all
-listening agents in a single read before each notification. Connections are transient:
+listening agents in a single read before each notification; the IDs travel as one
+JSON parameter, so the check stays within D1's 100 bound-parameter limit at the
+full 128 streams. If that read fails, the coordinator logs
+`registry.fanout.revocation_check_failed` and still delivers: frames carry no tool
+data and every refetch re-authenticates, so failing open here only delays closing
+a revoked agent's stream to the next check. Connections are transient:
 after an object restart or reconnect, clients must refetch the current catalog;
 there is no durable notification replay guarantee. Zero-TTL list hints and
 no-store headers prevent treating a disconnected stream as a durable cache.
 
 The coordinator uses SDK modern subscriptions or legacy unsolicited notifications
-to resync on upstream changes. Watches have a 55-second lease, renew via alarms,
+to resync on upstream changes. Notices are coalesced per server: the first starts
+a sync at once and any others within 2 seconds of it fold into one trailing sync,
+so a noisy upstream cannot force a full resync per notice. Watches have a 55-second lease, renew via alarms,
 and use bounded retry backoff on failure. Health cron is every five minutes;
 `MAINTENANCE_WORKSPACES` is a trusted deployment list, not an agent parameter.
 The cron probes every listed workspace, even when some fail, then reports all
