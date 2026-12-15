@@ -2,9 +2,8 @@
 
 These routes extend the registry coordinator's authenticated owner admin API.
 They cannot be called with an MCP agent key. All responses use `no-store`.
-The production entry remains closed pending admin-session, vault and
-verified address-pinning transport composition. OAuth and action approvals are
-reserved for owner issues #3/#4.
+The production entry remains closed pending action approvals (#4) and composition.
+An agent can also be used by [OAuth clients](oauth.md) the owner consents to.
 
 | Operation                                    | Route and body                                                                       |
 | -------------------------------------------- | ------------------------------------------------------------------------------------ |

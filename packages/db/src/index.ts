@@ -14,12 +14,13 @@ export type {
 export { TOOL_VERSION_HISTORY } from "./registry";
 
 import type { D1Database } from "@cloudflare/workers-types";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, lte, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import {
   agentKeyEvents,
   agentProfiles,
   agents,
+  ownerSessions,
   secrets,
   serverHealth,
   servers,
@@ -174,6 +175,47 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
     });
   }
   return {
+    ownerSessions: {
+      /** Stores a session and drops the workspace's expired ones. */
+      create: (
+        session: { idHash: string; credentialId: string; expiresAt: number },
+        now: number,
+      ): Promise<void> =>
+        write(async () => {
+          await db.batch([
+            db
+              .delete(ownerSessions)
+              .where(
+                and(
+                  eq(ownerSessions.workspaceId, workspaceId),
+                  lte(ownerSessions.expiresAt, now),
+                ),
+              ),
+            db.insert(ownerSessions).values({ ...session, workspaceId }),
+          ]);
+        }),
+      /** Whether this session was opened with this owner token and is unexpired. */
+      active: (
+        idHash: string,
+        credentialId: string,
+        now: number,
+      ): Promise<boolean> =>
+        read(
+          async () =>
+            (await db
+              .select({ idHash: ownerSessions.idHash })
+              .from(ownerSessions)
+              .where(
+                and(
+                  eq(ownerSessions.workspaceId, workspaceId),
+                  eq(ownerSessions.idHash, idHash),
+                  eq(ownerSessions.credentialId, credentialId),
+                  gt(ownerSessions.expiresAt, now),
+                ),
+              )
+              .get()) !== undefined,
+        ),
+    },
     profiles: profileRepositories(binding, workspaceId),
     catalog: registryRepositories(binding, workspaceId),
     agents: {

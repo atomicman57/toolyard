@@ -1,7 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import type { D1Database } from "@cloudflare/workers-types";
 import { build } from "esbuild";
-import { Miniflare } from "miniflare";
+import { Miniflare, Response as WorkerResponse } from "miniflare";
 import { expect } from "vitest";
 import { hashApiKey } from "../apps/gateway/src/app";
 import {
@@ -9,6 +9,8 @@ import {
   repositories,
   workspaceScope,
 } from "../packages/db/src/index";
+
+export const GATEWAY_ORIGIN = "https://gateway.test";
 
 /** Grants an agent exact-name access to the fake upstream's visible tools. */
 export async function grantFakeTools(
@@ -64,18 +66,33 @@ export async function registryHarness(
       },
     };
   }
-  async function request(path: string, init: RequestInit = {}, isolate = "a") {
+  /** Exactly what the caller sends, plus the address Cloudflare would add. */
+  async function raw(path: string, init: RequestInit = {}, isolate = "a") {
     const worker = await mf.getWorker(`isolate-${isolate}`);
+    const merged = new Headers(init.headers);
+    if (!merged.has("CF-Connecting-IP"))
+      merged.set("CF-Connecting-IP", headers["CF-Connecting-IP"]);
+    // Miniflare answers 403 itself to any foreign Origin, so a test of the gateway's
+    // own check would pass without it. The fixture restores the header.
+    const origin = merged.get("Origin");
+    if (origin !== null) {
+      merged.delete("Origin");
+      merged.set("x-test-origin", origin);
+    }
+    return worker.fetch(`${GATEWAY_ORIGIN}${path}`, {
+      method: init.method ?? "GET",
+      headers: Object.fromEntries(merged),
+      redirect: "manual",
+      ...(typeof init.body === "string" ? { body: init.body } : {}),
+    });
+  }
+  /** As the default agent, unless the caller overrides its headers. */
+  function request(path: string, init: RequestInit = {}, isolate = "a") {
     const merged = new Headers(headers);
     new Headers(init.headers).forEach((value, name) => {
       merged.set(name, value);
     });
-    const response = await worker.fetch(`https://gateway.test${path}`, {
-      method: init.method ?? "GET",
-      headers: Object.fromEntries(merged),
-      ...(typeof init.body === "string" ? { body: init.body } : {}),
-    });
-    return response;
+    return raw(path, { ...init, headers: merged }, isolate);
   }
   const admin = (path: string, body?: object, method = "POST", isolate = "a") =>
     request(
@@ -123,6 +140,11 @@ export async function registryHarness(
   };
   const DOWNSTREAM = { type: "worker" as const, worker: "fake" };
   const logs: string[] = [];
+  /** The public internet, as far as the gateway's own fetch can see. Anything that
+   * isn't served here is refused and recorded, so no test can leave the machine.
+   */
+  const documents = new Map<string, object>();
+  const refused: string[] = [];
   mf = new Miniflare({
     handleStructuredLogs: (entry) => {
       logs.push(JSON.stringify(entry));
@@ -132,12 +154,13 @@ export async function registryHarness(
         config: {
           name: `isolate-${id}`,
           compatibilityDate: "2026-12-01",
-          compatibilityFlags: ["nodejs_als"],
+          compatibilityFlags: ["nodejs_als", "global_fetch_strictly_public"],
           manifest: gateway,
           env: {
             DB,
             REGISTRY,
             DOWNSTREAM,
+            OAUTH_KV: { type: "kv" as const, id: "oauth" },
             ...(id === "limited"
               ? {
                   LIMITER_MODE: { type: "text" as const, value: "native" },
@@ -158,6 +181,17 @@ export async function registryHarness(
                   },
                 }
               : {}),
+          },
+        },
+        dev: {
+          outboundService: {
+            type: "fetcher" as const,
+            handler: (request: { url: string }) => {
+              const document = documents.get(request.url);
+              if (document) return WorkerResponse.json(document);
+              refused.push(request.url);
+              return new WorkerResponse(null, { status: 403 });
+            },
           },
         },
       })),
@@ -238,8 +272,11 @@ export async function registryHarness(
     db,
     token,
     headers,
+    raw,
     request,
     admin,
+    documents,
+    refused,
     list,
     dispose: () => mf.dispose(),
   };

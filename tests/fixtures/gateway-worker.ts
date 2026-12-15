@@ -1,11 +1,14 @@
+import { agentOAuth } from "../../apps/gateway/src/agent-oauth";
 import {
   createGateway,
   type GatewayBindings,
 } from "../../apps/gateway/src/app";
 import production from "../../apps/gateway/src/index";
+import { ownerCredential } from "../../apps/gateway/src/owner";
 import { core } from "../../packages/core/src/index";
 import { workspaceScope } from "../../packages/db/src/index";
 import { syntheticEgress } from "./egress";
+import { OWNER_TOKEN_HASH } from "./owner";
 
 interface Bindings extends GatewayBindings {
   LIMITER_MODE?: string;
@@ -14,10 +17,13 @@ interface Bindings extends GatewayBindings {
 let application: ReturnType<typeof createGateway> | undefined;
 export default {
   fetch(
-    request: Request,
+    incoming: Request,
     env: Bindings,
     context: Parameters<ReturnType<typeof createGateway>["fetch"]>[2],
   ): Promise<Response> | Response {
+    const origin = incoming.headers.get("x-test-origin");
+    const request = origin === null ? incoming : new Request(incoming);
+    if (origin !== null) request.headers.set("Origin", origin);
     if (new URL(request.url).pathname === "/__log-probe") {
       console.info("local-e2e-log-probe");
       return new Response(null, { status: 204 });
@@ -29,6 +35,15 @@ export default {
         scope: workspaceScope("workspace-a"),
         // Registry mode wherever the suite binds the coordinator.
         ...(env.REGISTRY ? { registry: { core } } : {}),
+        ...(env.OAUTH_KV
+          ? {
+              oauth: agentOAuth({
+                issuer: "https://gateway.test",
+                workspaceId: "workspace-a",
+                owner: ownerCredential(OWNER_TOKEN_HASH),
+              }),
+            }
+          : {}),
         authenticateAdmin: async (request) =>
           request.headers.get("x-test-admin") === "approved"
             ? workspaceScope("workspace-a")

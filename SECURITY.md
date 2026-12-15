@@ -131,3 +131,15 @@ identity cache crosses requests. Rules are evaluated by
 Deny/approve decisions never reach a downstream call. Revocation takes effect on
 the next request and closes notification streams; it does not cancel calls
 already in flight. Composite foreign keys prohibit cross-workspace memberships.
+
+## OAuth and owner sign-in
+
+[ADR-0005](docs/adr/0005-agent-oauth-and-owner-sign-in.md). The gateway issues tokens
+for itself only: 15-minute access tokens bound to its `/mcp` URL, and refresh tokens
+that rotate. PKCE with S256 is required of every client. A grant belongs to one agent,
+whose state in D1 is checked on every request, so revoking the agent ends OAuth access
+at once even while KV still holds the grant. The owner signs in with a random 256-bit
+token stored only as a hash. The session cookie it sets is honoured by the consent
+pages alone, never by `/admin` or `/mcp`. Consent handles work once, in the browser
+that opened them; forms need the gateway's own `Origin`; pages run no scripts and
+refuse framing. An agent's token is never sent to a downstream server.

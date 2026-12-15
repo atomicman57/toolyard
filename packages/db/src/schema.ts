@@ -288,3 +288,25 @@ export const agentKeyEvents = sqliteTable(
     index("agent_key_events_agent").on(t.workspaceId, t.agentId, t.at),
   ],
 );
+/** Browser sessions of the workspace owner, for the sign-in and consent pages. Holds
+ * only digests: a copy of the database can't be used to sign in.
+ */
+export const ownerSessions = sqliteTable(
+  "owner_sessions",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id),
+    idHash: text("id_hash").notNull(),
+    /** Identifies the owner token used, so replacing it ends its sessions. */
+    credentialId: text("credential_id").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.idHash] }),
+    check(
+      "owner_session_hash",
+      sql`length(${t.idHash}) = 64 and ${t.idHash} not glob '*[^0-9a-f]*'`,
+    ),
+  ],
+);
