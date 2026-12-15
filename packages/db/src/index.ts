@@ -1,3 +1,5 @@
+import { auditRepositories } from "./audit";
+
 import { profileRepositories } from "./profiles";
 
 export type { StoredRule } from "./profiles";
@@ -180,6 +182,7 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
     });
   }
   return {
+    audit: auditRepositories(binding, scope.workspaceId),
     ownerSessions: {
       /** Stores a session and drops the workspace's expired ones. */
       create: (

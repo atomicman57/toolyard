@@ -41,7 +41,11 @@ export class DownstreamError extends Error {
 }
 export interface Downstream {
   list(): Promise<Tool[]>;
-  call(name: string, args: Record<string, unknown>): Promise<CallToolResult>;
+  call(
+    name: string,
+    args: Record<string, unknown>,
+    traceparent?: string,
+  ): Promise<CallToolResult>;
 }
 /** Adds upstream change subscriptions; only the registry coordinator watches. */
 export interface WatchableDownstream extends Downstream {
@@ -175,14 +179,18 @@ export async function withDownstream<T>(
             throw new DownstreamError("invalid_catalog");
           return tools;
         }),
-      call: (name, args) =>
+      call: (name, args, traceparent) =>
         safe(async () => {
           if (
             new TextEncoder().encode(JSON.stringify(args)).length >
             MAX_ARGUMENT_BYTES
           )
             throw new DownstreamError("unavailable");
-          return client.callTool({ name, arguments: args });
+          return client.callTool({
+            name,
+            arguments: args,
+            ...(traceparent ? { _meta: { traceparent } } : {}),
+          });
         }),
     });
   } finally {

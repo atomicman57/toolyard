@@ -1,11 +1,14 @@
 import type {
   DurableObjectNamespace,
   DurableObjectState,
+  Queue,
 } from "@cloudflare/workers-types";
-import { argumentsHash, canonicalJson, sha256Hex } from "@toolyard/core";
+import { canonicalJson, sha256Hex } from "@toolyard/core";
 import { LIMITS } from "@toolyard/db";
 import { type Envelope, type Keyring, vault } from "@toolyard/vault";
+import { keyedArgumentsHash } from "./arguments";
 import { boundedBody } from "./body";
+import type { GatewayEvent } from "./events";
 
 export type ApprovalStatus =
   "pending" | "approved" | "denied" | "expired" | "consumed";
@@ -13,6 +16,8 @@ export interface ApprovalInput {
   agentId: string;
   serverId: string;
   tool: string;
+  /** The name the agent called, so approval and call events name a tool alike. */
+  exposed: string;
   fingerprint: string;
   args: Record<string, unknown>;
   operationId: string;
@@ -32,6 +37,7 @@ export interface ApprovalView extends Omit<ApprovalRecord, "sealed"> {
 export interface ApprovalRuntime {
   keyring: Keyring;
   ttlMs?: number;
+  events?: Queue<GatewayEvent>;
   retentionMs?: number;
 }
 /** How long a decided or expired approval stays after its expiry, with its events. */
@@ -112,6 +118,13 @@ export class ApprovalDO {
           delete record.sealed;
         await tx.put(key, record);
         await tx.put(
+          `outbox:${record.id}:${record.status}`,
+          this.event(record),
+        );
+        const alarm = await tx.getAlarm();
+        if (alarm === null || alarm > Date.now() + 1000)
+          await tx.setAlarm(Date.now() + 1000);
+        await tx.put(
           `event:${Date.now().toString().padStart(16, "0")}:${crypto.randomUUID()}`,
           {
             approvalId: id,
@@ -126,6 +139,7 @@ export class ApprovalDO {
       }
       // A claim returns a separate flag; a second caller must never mistake an
       // already consumed record for its own successful claim.
+      this.ctx.waitUntil(this.flush());
       return {
         record,
         claimed:
@@ -149,7 +163,41 @@ export class ApprovalDO {
     }
     return view;
   }
+  private event(record: ApprovalRecord): GatewayEvent {
+    return {
+      workspaceId: this.workspace(),
+      event: {
+        id: `approval-${record.id}:${record.status}`,
+        at: record.status === "pending" ? record.createdAt : Date.now(),
+        kind: "approval",
+        agentId: record.agentId,
+        tool: record.exposed,
+        argsHash: record.argsHash,
+        status: record.status,
+        approvalId: record.id,
+      },
+    };
+  }
+  private async flush() {
+    const queue = this.runtime().events;
+    if (!queue) return;
+    const rows = await this.ctx.storage.list<GatewayEvent>({
+      prefix: "outbox:",
+      limit: 100,
+    });
+    for (const [key, event] of rows) {
+      try {
+        await queue.send(event);
+        await this.ctx.storage.delete(key);
+      } catch {
+        break;
+      }
+    }
+    if ((await this.ctx.storage.list({ prefix: "outbox:", limit: 1 })).size)
+      await this.ctx.storage.setAlarm(Date.now() + 5000);
+  }
   async alarm(): Promise<void> {
+    await this.flush();
     const now = Date.now();
     const dueGc = await this.ctx.storage.list<string>({
       prefix: "gc:",
@@ -209,9 +257,11 @@ export class ApprovalDO {
       await this.ctx.storage.setAlarm(
         Math.max(Date.now() + 1, Math.min(...times)),
       );
+    await this.flush();
   }
   async fetch(request: Request): Promise<Response> {
     try {
+      this.ctx.waitUntil(this.flush());
       this.workspace();
       const url = new URL(request.url);
       if (url.pathname === "/request" && request.method === "POST") {
@@ -223,6 +273,8 @@ export class ApprovalDO {
           !identifier(input.serverId) ||
           typeof input.tool !== "string" ||
           input.tool.length > 1024 ||
+          typeof input.exposed !== "string" ||
+          !/^[a-zA-Z0-9_-]{1,64}$/.test(input.exposed) ||
           !HEX.test(input.fingerprint) ||
           typeof input.operationId !== "string" ||
           !/^[a-zA-Z0-9_-]{0,128}$/.test(input.operationId) ||
@@ -231,7 +283,11 @@ export class ApprovalDO {
           Array.isArray(input.args)
         )
           return Response.json({ error: "invalid_approval" }, { status: 400 });
-        const argsHash = argumentsHash(input.args);
+        const argsHash = await keyedArgumentsHash(
+          this.runtime().keyring,
+          this.workspace(),
+          input.args,
+        );
         const id = sha256Hex(
           canonicalJson([
             input.agentId,
@@ -249,6 +305,7 @@ export class ApprovalDO {
           agentId: input.agentId,
           serverId: input.serverId,
           tool: input.tool,
+          exposed: input.exposed,
           fingerprint: input.fingerprint,
           operationId: input.operationId,
           argsHash,
@@ -278,6 +335,7 @@ export class ApprovalDO {
             id,
           );
           await tx.put(key, record);
+          await tx.put(`outbox:${record.id}:pending`, this.event(record));
           await tx.put(
             `expiry:${record.expiresAt.toString().padStart(16, "0")}:${id}`,
             id,
@@ -424,6 +482,7 @@ export async function requireApproval(
   signal: AbortSignal,
   holdMs = 25_000,
   beforeConsume: () => Promise<void> = async () => {},
+  onClaim?: (id: string) => void,
 ) {
   const read = async (path: string, body?: unknown) => {
     const response = await approvalRequest(namespace, workspace, path, body);
@@ -450,7 +509,10 @@ export async function requireApproval(
     await beforeConsume();
     signal.throwIfAborted();
     const claim = await read(`/${record.id}/consume`, {});
-    if (claim.claimed) return undefined;
+    if (claim.claimed) {
+      onClaim?.(record.id);
+      return undefined;
+    }
     record = claim;
   }
   return {

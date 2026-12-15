@@ -17,6 +17,12 @@ import {
   publicTool,
   type WatchableDownstream,
 } from "@toolyard/proxy";
+import {
+  auditHash,
+  eventPayload,
+  GENESIS,
+  validEvent,
+} from "@toolyard/telemetry";
 import type { Keyring } from "@toolyard/vault";
 import { manageAgents } from "./agents";
 import {
@@ -470,6 +476,46 @@ export class RegistryCoordinator {
       if (oauth) return oauth;
       return await this.serialize(async () => {
         const repo = this.repo();
+        if (segments[0] === "events" && request.method === "POST") {
+          const event = await json(request);
+          if (!validEvent(event)) throw new InvalidRequest();
+          const payload = eventPayload(event);
+          const existing = await repo.audit.get(event.id);
+          if (existing)
+            return Response.json(
+              { stored: existing.payload === payload },
+              { status: existing.payload === payload ? 200 : 409, headers },
+            );
+          const head = await repo.audit.head();
+          const sequence = (head?.sequence ?? 0) + 1;
+          const previousHash = head?.hash ?? GENESIS;
+          const stored = await repo.audit.append({
+            sequence,
+            id: event.id,
+            payload,
+            previousHash,
+            hash: auditHash(
+              this.scope().workspaceId,
+              sequence,
+              payload,
+              previousHash,
+            ),
+          });
+          if (!stored) throw new Error("Journal writer conflict");
+          return Response.json({ stored: true }, { headers });
+        }
+        if (segments[0] === "audit" && request.method === "GET") {
+          const after = Number(
+            new URL(request.url).searchParams.get("after") ?? "0",
+          );
+          if (!Number.isSafeInteger(after) || after < 0)
+            throw new InvalidRequest();
+          const rows = await repo.audit.list(after);
+          return Response.json(
+            { rows, next: rows.length === 100 ? rows.at(-1)?.sequence : null },
+            { headers },
+          );
+        }
         const managed = await manageAgents(request, repo, {
           publish: () => this.publish(),
           disconnect: (agent) => this.disconnect(agent),

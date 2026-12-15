@@ -22,7 +22,9 @@ interface Rule {
  * harness provisions workspaces, then registers the upstream and stores its bearer
  * through /admin/servers.
  */
-export async function e2eSandbox(options: { approvals?: boolean } = {}) {
+export async function e2eSandbox(
+  options: { approvals?: boolean; audit?: boolean } = {},
+) {
   const sandbox = await registryHarness({ nativeLimiter: true, ...options });
   const clients: Client[] = [];
   const leaks: string[] = [];
@@ -114,7 +116,10 @@ export async function e2eSandbox(options: { approvals?: boolean } = {}) {
       return agent;
     },
     /** An official SDK client, initialized with this agent key. */
-    async connect(key: string): Promise<Client> {
+    async connect(
+      key: string,
+      headers: Record<string, string> = {},
+    ): Promise<Client> {
       const client = new Client(
         { name: "local-e2e-agent", version: "0.0.0" },
         { versionNegotiation: { mode: "auto" } },
@@ -122,7 +127,9 @@ export async function e2eSandbox(options: { approvals?: boolean } = {}) {
       clients.push(client);
       await client.connect(
         new StreamableHTTPClientTransport(new URL("https://gateway.test/mcp"), {
-          requestInit: { headers: { Authorization: `Bearer ${key}` } },
+          requestInit: {
+            headers: { ...headers, Authorization: `Bearer ${key}` },
+          },
           fetch: localFetch,
         }),
       );

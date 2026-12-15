@@ -22,6 +22,7 @@ const input = () => ({
   agentId: "agent",
   serverId: "server",
   tool: "echo",
+  exposed: "demo__echo",
   fingerprint: "a".repeat(64),
   args: { message: "synthetic" },
   operationId: crypto.randomUUID(),
