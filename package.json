@@ -1,7 +1,7 @@
 {
   "name": "toolyard-workspace",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "packageManager": "pnpm@12.29.0",
   "engines": {
     "node": "^24.0.0"
@@ -17,7 +17,8 @@
     "build": "turbo run build",
     "db:generate": "drizzle-kit generate",
     "test:e2e": "pnpm --filter @toolyard/dashboard build:worker && vitest run --config vitest.e2e.config.ts",
-    "bench:local": "vitest run --config vitest.bench.config.ts"
+    "bench:local": "vitest run --config vitest.bench.config.ts",
+    "pack:cli": "node scripts/pack-cli.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",

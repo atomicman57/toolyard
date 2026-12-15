@@ -383,7 +383,7 @@ export function createGateway(dependencies: GatewayDependencies) {
   const registry = dependencies.registry;
   const handler = createMcpHandler(() => {
     const server = new Server(
-      { name: "toolyard", version: "0.0.0" },
+      { name: "toolyard", version: "0.1.0" },
       {
         // Only registry mode has a change feed to announce.
         capabilities: { tools: registry ? { listChanged: true } : {} },

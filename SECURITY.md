@@ -1,145 +1,100 @@
 # Security policy
 
-Toolyard is an early scaffold, not a production-ready gateway. Do not connect
-real services, credentials, money-moving tools, or personal data at this stage.
-No version has a security support commitment yet.
+Toolyard 0.1.0 is a self-hosted, single-owner gateway release candidate. Local tests
+are evidence for specific controls, not an independent security audit or permission
+to attach real services before the [release gates](docs/release-checklist.md) pass.
+Security fixes will target the latest 0.1.x source; no response-time SLA is promised.
 
-## Reporting a vulnerability
+## Reporting
 
-Use the repository's **Security → Report a vulnerability** private
-reporting flow when available. Do not put exploit details, credentials, personal
-data, or tokens in a public issue. If private reporting is unavailable, open a
-minimal public issue requesting a private reporting channel without sensitive
-details. There is no promised response time at this stage.
+Use GitHub **Security → Report a vulnerability** privately when available. Do not
+post credentials, personal data or exploit payloads in public issues. If private
+reporting is unavailable, open a minimal request for a private channel without
+sensitive details. Include the affected commit, a synthetic reproduction, trust
+boundary and impact. Never send a live token or customer tool arguments.
 
-## Deployment boundary
+## Deployment and credential boundaries
 
-The public demo must never hold a real credential. The owner's real deployment
-must use a separate private Cloudflare account/project that the demo pipeline
-cannot deploy to. Real connectors are deferred until after v0.1.0. Demo servers
-must be fake and use synthetic data only. Blocking their outbound network is a
-planned deployment control, not a property enforced by this documentation scaffold.
-The implementation must include an egress-denial test before claiming isolation.
+The public demo never holds a real credential. An owner's deployment must use a
+separate private Cloudflare account/project that the demo pipeline cannot deploy
+to. Fake tools have no outbound-network implementation; demo gateway transport is
+an allowlisted service binding. Tests deny external network access.
 
-## Planned controls
+Production is disabled unless both GATEWAY_ENABLED and EGRESS_VERIFIED are exactly
+true, with every required binding, canonical origin, owner hash and keyring present.
+Do not bypass [ADR-0003](docs/adr/0003-pinned-egress-adapter.md): pinning must be
+verified on deployed Workers, including hostname verification and HTTP framing.
+The Cloudflare-controlled TLS rollout gate and Cloudflare-IP restriction can make
+egress unavailable. Failure must not enable unpinned fetch or weaken TLS.
 
-Deny by default; workspace-scoped repositories; separate owner sessions and MCP
-credentials; encrypted downstream secrets with no token passthrough; argument-bound,
-single-use, expiring approvals; definition quarantine; and redacted audit records.
-These are requirements for future PRs, not controls implemented by this scaffold.
-The project owner will author the detailed threat model before security signoff.
+Agent keys are random, hashed at rest and returned once. Revocation is checked on
+each request; it does not cancel an already-running operation. Profiles deny by
+default. Workspace identity comes from trusted composition/authentication, not
+client input; composite foreign keys and repositories enforce ownership. The SQL
+import check is a development guard, not a security sandbox.
 
-## Open threat-model questions
+Downstream credentials are AES-256-GCM envelope-encrypted with workspace/server/field
+AAD, versioned KEKs and per-secret DEKs. They are decrypted in memory only and are
+not passed to agents or logs. Parsed catalogs/results containing the literal
+injected credential are rejected, including JSON-escaped forms. Encoded, fragmented
+or transformed exfiltration cannot be detected generally: a malicious provider or
+compromised owner/runtime remains outside that guarantee. Trust each server with
+its own scoped credential and minimize provider permissions.
 
-The owner will resolve these before security signoff:
+Agent OAuth uses MCP protected-resource and authorization-server metadata, PKCE
+S256, explicit audience/resource binding, short-lived access tokens, rotated refresh
+tokens and revocation. Revoking an agent is checked immediately in D1; individual
+KV grant revocation may have the provider's documented cache delay (up to one
+minute). Downstream OAuth uses a separate issuer-bound grant, sealed tokens and
+single-flight refresh. No agent-token passthrough is supported. See [OAuth](docs/oauth.md).
 
-- SSRF/egress control: how are destinations validated, DNS rebinding handled, and
-  outbound access denied for fake demo servers? Which tests prove enforcement?
-- Rate limits: what per-agent, owner, connector, and global budgets apply, and
-  how are distributed limits and approval-queue exhaustion handled?
-- Vault key custody: who holds encryption keys, and how are rotation, recovery,
-  and separation from stored ciphertext managed?
-- Audit-log retention: how long are redacted records retained, who may read or
-  delete them, and how are deletion and backup policies enforced?
+Owner passkeys require the configured RP/origin and user verification, single-use
+five-minute challenges and counter compare-and-swap. Bootstrap/recovery uses a
+random owner bearer, with only its hash in the gateway. Keep it offline/in a secret
+manager; possession can administer the gateway and enroll a passkey. Rotation
+invalidates associated sessions/passkeys. Browser cookies cannot call `/admin` or
+`/mcp`; the console checks the current session before its server-only service-binding
+bearer is used. Next actions and owner forms enforce same-origin mutations. CSP,
+React escaping and visible Unicode-control rendering constrain definition content.
 
-Server URLs are checked at repository creation: HTTPS on port 443 only, no URL
-credentials or fragments, no local hostnames (`localhost`, `.local`, `.lan`,
-`.corp`, `.internal`, `home.arpa`, single labels) or non-public literal IPs
-(including mapped IPv6 and numeric IPv4 aliases). This is the same lexical rule
-the proxy applies before dialing; one test table checks both. DNS is not resolved
-during admission. The future outbound HTTP
-transport must independently block private resolved addresses and revalidate
-redirects on every connection to prevent DNS rebinding. Admission alone is not
-an outbound network sandbox.
+## Approval and execution guarantees
 
-Workspace scopes are accepted only when issued by this module; the factory is
-still trusted code and must be called only after authentication. The SQL import
-checker is a development guard with documented limits, not runtime authorization.
+Approvals bind workspace, agent, server, tool, pinned fingerprint, canonical argument
+hash and optional operation ID. Arguments are encrypted while pending and erased
+on terminal transitions. Decisions are idempotent; conflicting decisions fail.
+After a hold, policy, revocation and the live definition are checked again. Claims
+are atomic and single-use before dispatch. A crash or ambiguous downstream failure
+after a claim can consume an approval without confirming a side effect: this is
+at-most-once dispatch, not distributed exactly-once execution. Review downstream
+state before creating new intent after an uncertain result. Identical consumed
+retries cannot spend the decision again. Tombstones are retained; monitor object
+storage and budgets. Approval does not prove that the provider behaves honestly.
 
-## Gateway v0 acceptance criteria
+## Audit, exports and operations
 
-- Three Workers rate limiters, each keyed by workspace and never by the bearer,
-  so rotating unknown keys can't escape a budget. `CLIENT_LIMITER` runs before
-  any D1 read, including for unknown keys, and bounds database load per client.
-  `AUTH_LIMITER` is strict and is charged only by missing, malformed or rejected
-  credentials. `AGENT_LIMITER` is looser and charged per authenticated agent.
-  Client keys use the trusted `CF-Connecting-IP`: the address for IPv4 (including
-  IPv4-mapped IPv6), the /64 for IPv6. A missing or invalid address returns 503
-  instead of sharing an "unknown" bucket. Direct self-hosted proxies must
-  overwrite `CF-Connecting-IP`. A 429 carries `Retry-After` equal to the limiter
-  period. A missing or failing binding returns 503. Budgets live in
-  `wrangler.jsonc`, and the deployment owner tunes them.
-- Every MCP response, including successful responses, carries `no-store`. The
-  `Bearer` scheme is matched case-insensitively (RFC 9110), so `bearer` and
-  `BEARER` work. The key is matched exactly: its `ty_test_`/`ty_live_` prefix and
-  body are case-sensitive and hashed byte for byte. Stored prefixes are exactly
-  12 characters. Catalogs allow only standard tool definition fields.
-- Limits: 256 tools, 64 KiB arguments, 65 KiB request envelope, 1 MiB upstream
-  response (counted while reading); 5-second list cache, at most 64 entries per
-  gateway instance. Authentication, policy and credential validity are rechecked
-  even on cache hits. A cache hit saves only the downstream `tools/list` call:
-  each MCP request still opens its own authenticated downstream session (connect
-  and initialize) before policy filtering runs. Registry pinning supersedes this
-  short cache in item 5.
-- Request `_meta` and agent credentials are never sent downstream; only the tool
-  name and arguments are. Tool results, including `isError` results and any
-  result `_meta`, pass back to the agent unchanged, within the 1 MiB cap.
-- Outbound requests require `PinnedEgress`: lexical HTTPS/host/port admission,
-  public resolved-address checks on **every request**, and connection pinning to
-  the validated addresses with TLS hostname verification. Missing composition
-  fails closed. Generic Workers fetch cannot prove pinning and is not an adapter.
-  `createPinnedEgress` is the adapter
-  ([ADR-0003](docs/adr/0003-pinned-egress-adapter.md)). It passes the
-  `checkPinnedEgress` harness and local workerd tests, and must pass the
-  [live checks](docs/live-checks.md) on the deployed runtime before use
-  ([#20](https://github.com/atomicman57/toolyard/issues/20)).
-- Every 3xx response (300-399, including 304) is rejected, as are
-  public-to-public redirects. The transport never sends conditional requests, so
-  a 304 is as unexpected as a redirect. There is no
-  implicit credential forwarding. Any future redirect support must revalidate
-  URL, all resolved addresses and pinned connection on **every hop**, limit hops,
-  and strip credentials on origin changes before it can be enabled. DNS admission
-  followed by an unconstrained second lookup is explicitly unacceptable.
+A synchronous started record precedes call execution; queue delivery completes
+records and spans idempotently. Approval state events use a durable outbox. Audit
+payloads contain IDs, safe tool names, status and argument hashes, not raw tool
+arguments/results or exception text. Hash chains detect edits only relative to a
+trusted checkpoint: they do not prevent an administrator replacing/deleting an
+entire chain. Keep independent checkpoints/backups. Full arguments appear only in
+the authenticated pending approval inbox. CSV neutralizes formula prefixes; JSON
+preserves chain verification bytes.
 
-Regression tests cover public/private mixed resolutions, cloud metadata addresses
-(169.254.169.254, 100.100.100.200, fd00:ec2::254) as literals and as resolved
-answers, IPv4-mapped IPv6, resolved IPv6 pins, DNS rebinding between requests, IP
-aliases, local names, ports, every 3xx status, malformed JSON, empty and
-non-empty batches, `isError` passthrough, each rate-limit budget, unauthenticated GET/OPTIONS, oversized bodies/results, expired and
-undecryptable credentials, two enabled servers and the real fail-closed entry.
+Optional OTLP/webhook exports disclose tool names and opaque IDs to their configured
+receiver. They retry at least once and require receiver deduplication. HookRelay
+notifications use Standard Webhooks headers with decoded `whsec_` keys. Monitor
+and drain the DLQ; a notification never authorizes execution. Choose retention,
+backups and storage budgets before real use. Production audit has no public delete
+API; ephemeral demo cleanup is a separate trusted composition.
 
-## Registry composition
+Local connectors can execute only operator-authored allowlisted processes, with
+an explicit environment and no shell expansion. The local account and configured
+programs are trusted. Device keys are hashed, revocable and bound to their registered
+servers. Avoid secrets in process arguments/config committed to source control.
+CLI credentials use a native store by default, an explicit 0600 file fallback,
+origin binding for saved agent keys and no redirect forwarding.
 
-See [registry boundaries and operations](docs/registry.md). Only trusted owner
-sessions authorize registry writes. Definition approval is exact-version CAS;
-all executable fingerprint/policy semantics remain injected owner contracts.
-The workspace Durable Object is the sole writer and fan-out coordinator. SSE
-notifications contain no definitions or names, have bounded buffers/lifetimes,
-and trigger policy-filtered refetches. Object restarts disconnect streams; no
-notification replay or exactly-once delivery is promised. Live definition checks
-on calls bypass the short v0 catalog cache. History retention and an operational
-production egress adapter remain prerequisites for real-service deployment.
-
-## Profiles and API keys
-
-[Profiles and agent administration](docs/profiles-and-agents.md) use the same
-independent owner-session boundary and workspace coordinator. Full random agent
-keys are returned once, never logged or stored in D1. Agent listings omit hashes.
-Per-request rule snapshots are loaded after authentication; no membership or
-identity cache crosses requests. Rules are evaluated by
-`@toolyard/core` ([ADR-0004](docs/adr/0004-core-semantics.md)).
-Deny/approve decisions never reach a downstream call. Revocation takes effect on
-the next request and closes notification streams; it does not cancel calls
-already in flight. Composite foreign keys prohibit cross-workspace memberships.
-
-## OAuth and owner sign-in
-
-[ADR-0005](docs/adr/0005-agent-oauth-and-owner-sign-in.md). The gateway issues tokens
-for itself only: 15-minute access tokens bound to its `/mcp` URL, and refresh tokens
-that rotate. PKCE with S256 is required of every client. A grant belongs to one agent,
-whose state in D1 is checked on every request, so revoking the agent ends OAuth access
-at once even while KV still holds the grant. The owner signs in with a random 256-bit
-token stored only as a hash. The session cookie it sets is honoured by the consent
-pages alone, never by `/admin` or `/mcp`. Consent handles work once, in the browser
-that opened them; forms need the gateway's own `Origin`; pages run no scripts and
-refuse framing. An agent's token is never sent to a downstream server.
+See the [threat model](docs/threat-model.md), [limits](docs/limits.md),
+[connector boundaries](docs/connectors.md), and [live checks](docs/live-checks.md).
+Report regressions in these boundaries privately.

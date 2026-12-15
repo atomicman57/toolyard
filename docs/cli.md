@@ -2,7 +2,9 @@
 
 Build with `pnpm build`, then use `node packages/cli/dist/main.js` from the checkout
 (or link the package locally to install the `toolyard` command). No package has been
-published. Commands never deploy, provision resources or invoke an LLM.
+published. `pnpm pack:cli` builds a locally installable standalone archive named
+`toolyard-0.1.0.tgz` under `artifacts/`; packing never publishes it. `toolyard --version`
+checks its version and `--help` lists commands. Commands never deploy, provision resources or invoke an LLM.
 
 ```sh
 toolyard login https://gateway.example < owner-token.txt
