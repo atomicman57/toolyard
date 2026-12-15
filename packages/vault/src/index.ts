@@ -93,6 +93,46 @@ async function importDek(raw: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
     "decrypt",
   ]);
 }
+/** A non-extractable HMAC-SHA-256 key for one workspace and purpose, so a stored
+ * digest can't be matched by guessing its input. The KEK acts as a PRF: the key is its
+ * AES-GCM keystream for a nonce fixed by the label, and is never stored or returned.
+ * It changes when `currentVersion` does, so digests compare only within one KEK version.
+ */
+export async function workspaceMacKey(
+  keys: Keyring,
+  workspaceId: string,
+  purpose: string,
+): Promise<CryptoKey> {
+  if (!workspaceId || !purpose) throw new VaultError();
+  let raw: Uint8Array<ArrayBuffer> | undefined;
+  try {
+    const label = encoder.encode(
+      JSON.stringify(["toolyard-mac-v1", purpose, workspaceId]),
+    );
+    const nonce = new Uint8Array(
+      await crypto.subtle.digest("SHA-256", label),
+    ).slice(0, 12);
+    raw = (
+      await encrypt(
+        await kek(keys, keys.currentVersion),
+        new Uint8Array(32),
+        nonce,
+        label,
+      )
+    ).slice(0, 32);
+    return await crypto.subtle.importKey(
+      "raw",
+      raw,
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+  } catch {
+    throw new VaultError();
+  } finally {
+    raw?.fill(0);
+  }
+}
 export function vault(keys: Keyring) {
   return {
     async seal(

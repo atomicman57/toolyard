@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { argumentsHash } from "../../packages/core/src/index";
 import { type AuditRow, verifyAudit } from "../../packages/telemetry/src/index";
 import { e2eSandbox } from "./support";
 
@@ -77,4 +78,58 @@ it("delivers durable approval events to the same hash chain", async () => {
     )
     .toEqual(["pending", "denied"]);
   expect(verifyAudit("workspace-a", await rows())).toBe(true);
+  // Both kinds of event name one action the same way, under a keyed hash.
+  const related = async () =>
+    (await rows())
+      .map((row) => JSON.parse(row.payload))
+      .filter((event) => event.approvalId === id);
+  await expect
+    .poll(async () => (await related()).map((event) => event.kind).sort())
+    .toEqual(["approval", "approval", "call"]);
+  const events = await related();
+  expect(new Set(events.map((event) => event.tool))).toEqual(
+    new Set(["demo__echo"]),
+  );
+  expect(new Set(events.map((event) => event.argsHash)).size).toBe(1);
+  expect(events[0].argsHash).not.toBe(
+    argumentsHash({ message: "synthetic approval" }),
+  );
+});
+it("links the call that spends an approval to it", async () => {
+  const agent = await gateway.issueAgent("Audited spend", [
+    { toolGlob: "echo", effect: "approve" },
+  ]);
+  const client = await gateway.connect(agent.key);
+  const call = () =>
+    client.callTool({ name: "demo__echo", arguments: { message: "spend" } });
+  const id = ((await call()).structuredContent as { approval: { id: string } })
+    .approval.id;
+  await gateway.admin(`/approvals/${id}/approved`, {});
+  expect((await call()).isError).not.toBe(true);
+  await expect
+    .poll(async () =>
+      (await rows())
+        .map((row) => JSON.parse(row.payload))
+        .filter((event) => event.kind === "call" && event.approvalId === id)
+        .map((event) => event.status),
+    )
+    .toEqual(["pending", "ok"]);
+});
+it("returns the real result when a finished call can't be journaled", async () => {
+  const agent = await gateway.issueAgent("Lost completion", [
+    { toolGlob: "echo", effect: "allow" },
+  ]);
+  const client = await gateway.connect(agent.key, {
+    "x-test-lost-completion": "1",
+  });
+  const result = await client.callTool({
+    name: "demo__echo",
+    arguments: { message: "already ran" },
+  });
+  expect(result.isError).not.toBe(true);
+  expect(JSON.stringify(result.content)).toContain("already ran");
+  await expect
+    .poll(() => gateway.sandbox.logs.join("\n"))
+    .toContain("audit.completion_lost");
+  expect(gateway.sandbox.logs.join("\n")).not.toContain("already ran");
 });

@@ -15,7 +15,6 @@ import {
   Server,
 } from "@modelcontextprotocol/server";
 import {
-  argumentsHash,
   type GatewayCore,
   type PolicyRule,
   type RegistryCore,
@@ -33,7 +32,12 @@ import {
   publicTool,
   type Tool,
 } from "@toolyard/proxy";
-import { type AuditEvent, type Span, traceContext } from "@toolyard/telemetry";
+import {
+  type AuditEvent,
+  eventPayload,
+  type Span,
+  traceContext,
+} from "@toolyard/telemetry";
 import type { Keyring } from "@toolyard/vault";
 import { createMcpHandler } from "agents/mcp/server";
 import { type Context, Hono } from "hono";
@@ -44,6 +48,7 @@ import {
   PendingApprovalLimitError,
   requireApproval,
 } from "./approvals";
+import { keyedArgumentsHash } from "./arguments";
 import { boundedBody } from "./body";
 import { connectServer } from "./credentials";
 import {
@@ -414,6 +419,7 @@ export function createGateway(dependencies: GatewayDependencies) {
                       agentId: current().agentId,
                       serverId: entry.server.id,
                       tool: entry.tool.name,
+                      exposed: entry.exposed,
                       fingerprint: entry.fingerprint,
                       args: request.params.arguments ?? {},
                       operationId: operation,
@@ -436,6 +442,9 @@ export function createGateway(dependencies: GatewayDependencies) {
                           item.fingerprint === entry.fingerprint,
                       );
                       if (!fresh) throw notFound();
+                    },
+                    (id) => {
+                      current().approvalId = id;
                     },
                   );
                   if (pending) return pending;
@@ -478,7 +487,11 @@ export function createGateway(dependencies: GatewayDependencies) {
         kind: "call" as const,
         agentId: context.agentId,
         tool,
-        argsHash: argumentsHash(request.params.arguments ?? {}),
+        argsHash: await keyedArgumentsHash(
+          dependencies.keyring,
+          dependencies.scope.workspaceId,
+          request.params.arguments ?? {},
+        ),
       };
       const trace = traceContext(
         request.params._meta?.["traceparent"] ??
@@ -536,11 +549,24 @@ export function createGateway(dependencies: GatewayDependencies) {
         try {
           await context.events.send(event);
         } catch {
-          await journalEvent(
-            context.registry,
-            dependencies.scope.workspaceId,
-            event.event,
-          );
+          try {
+            await journalEvent(
+              context.registry,
+              dependencies.scope.workspaceId,
+              event.event,
+            );
+          } catch {
+            // The call has already run. An error here would hide its real outcome
+            // and invite a retry of a side effect, so log the completion instead.
+            // Its `started` row is in the journal without a `finished` one.
+            console.error(
+              JSON.stringify({
+                event: "audit.completion_lost",
+                workspaceId: dependencies.scope.workspaceId,
+                payload: eventPayload(event.event),
+              }),
+            );
+          }
         }
       }
     });

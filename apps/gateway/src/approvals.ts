@@ -3,14 +3,10 @@ import type {
   DurableObjectState,
   Queue,
 } from "@cloudflare/workers-types";
-import {
-  argumentsHash,
-  canonicalJson,
-  exposedName,
-  sha256Hex,
-} from "@toolyard/core";
+import { canonicalJson, sha256Hex } from "@toolyard/core";
 import { LIMITS } from "@toolyard/db";
 import { type Envelope, type Keyring, vault } from "@toolyard/vault";
+import { keyedArgumentsHash } from "./arguments";
 import { boundedBody } from "./body";
 import type { GatewayEvent } from "./events";
 
@@ -20,6 +16,8 @@ export interface ApprovalInput {
   agentId: string;
   serverId: string;
   tool: string;
+  /** The name the agent called, so approval and call events name a tool alike. */
+  exposed: string;
   fingerprint: string;
   args: Record<string, unknown>;
   operationId: string;
@@ -173,7 +171,7 @@ export class ApprovalDO {
         at: record.status === "pending" ? record.createdAt : Date.now(),
         kind: "approval",
         agentId: record.agentId,
-        tool: exposedName(record.serverId, record.tool),
+        tool: record.exposed,
         argsHash: record.argsHash,
         status: record.status,
         approvalId: record.id,
@@ -275,6 +273,8 @@ export class ApprovalDO {
           !identifier(input.serverId) ||
           typeof input.tool !== "string" ||
           input.tool.length > 1024 ||
+          typeof input.exposed !== "string" ||
+          !/^[a-zA-Z0-9_-]{1,64}$/.test(input.exposed) ||
           !HEX.test(input.fingerprint) ||
           typeof input.operationId !== "string" ||
           !/^[a-zA-Z0-9_-]{0,128}$/.test(input.operationId) ||
@@ -283,7 +283,11 @@ export class ApprovalDO {
           Array.isArray(input.args)
         )
           return Response.json({ error: "invalid_approval" }, { status: 400 });
-        const argsHash = argumentsHash(input.args);
+        const argsHash = await keyedArgumentsHash(
+          this.runtime().keyring,
+          this.workspace(),
+          input.args,
+        );
         const id = sha256Hex(
           canonicalJson([
             input.agentId,
@@ -301,6 +305,7 @@ export class ApprovalDO {
           agentId: input.agentId,
           serverId: input.serverId,
           tool: input.tool,
+          exposed: input.exposed,
           fingerprint: input.fingerprint,
           operationId: input.operationId,
           argsHash,
