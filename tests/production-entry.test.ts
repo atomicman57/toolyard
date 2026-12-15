@@ -35,6 +35,7 @@ const missing = [
   "AGENT_LIMITER",
   "VAULT_KEYS",
   "VAULT_CURRENT_VERSION",
+  "APPROVAL_WEBHOOK_SECRET",
   "OWNER_TOKEN_SHA256",
   "PUBLIC_ORIGIN",
   "WORKSPACE_ID",
@@ -42,7 +43,12 @@ const missing = [
   "GATEWAY_ENABLED",
 ] as const;
 /** Everything bound, but one value or flag wrong. */
-const invalid = ["http-origin", "unknown-vault-version", "private-fetch"];
+const invalid = [
+  "http-origin",
+  "unknown-vault-version",
+  "private-fetch",
+  "malformed-webhook-secret",
+];
 beforeAll(async () => {
   directory = await mkdtemp(join(tmpdir(), "toolyard-dry-run-"));
   const result = await promisify(execFile)(
@@ -119,6 +125,10 @@ beforeAll(async () => {
       JSON.stringify({ "1": Buffer.alloc(32, 7).toString("base64url") }),
     ),
     VAULT_CURRENT_VERSION: text("1"),
+    APPROVAL_WEBHOOK_URL: text("https://hook.example/notify"),
+    APPROVAL_WEBHOOK_SECRET: text(
+      `whsec_${Buffer.alloc(24, 7).toString("base64")}`,
+    ),
   };
   const workers = [
     "enabled",
@@ -163,6 +173,9 @@ beforeAll(async () => {
               ),
               ...(name === "http-origin"
                 ? { PUBLIC_ORIGIN: text("http://gateway.test") }
+                : {}),
+              ...(name === "malformed-webhook-secret"
+                ? { APPROVAL_WEBHOOK_SECRET: text("whsec_not base64") }
                 : {}),
               ...(name === "unknown-vault-version"
                 ? { VAULT_CURRENT_VERSION: text("2") }
