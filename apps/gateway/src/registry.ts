@@ -37,6 +37,7 @@ import { connectRequest, DownstreamOAuth } from "./downstream-oauth";
 export interface RegistryBindings {
   DB: D1Database;
   REGISTRY: DurableObjectNamespace;
+  CONNECTORS?: DurableObjectNamespace;
   MAINTENANCE_WORKSPACES?: string;
 }
 export interface RegistryRuntime {
@@ -356,6 +357,7 @@ export class RegistryCoordinator {
         keyring,
         egress,
         signal,
+        ...(this.env.CONNECTORS ? { connectors: this.env.CONNECTORS } : {}),
         refresh: (id, seen) => this.oauth().refresh(id, seen),
       },
       ({ remote }) => action(remote),
@@ -546,6 +548,57 @@ export class RegistryCoordinator {
       if (lease) return lease;
       return await this.serialize(async () => {
         const repo = this.repo();
+        if (segments[0] === "devices") {
+          if (request.method === "GET" && !segments[1])
+            return Response.json(await repo.devices.list(), { headers });
+          if (request.method === "POST" && !segments[1]) {
+            const body = (await json(request)) as { name?: unknown };
+            if (
+              typeof body.name !== "string" ||
+              !body.name.trim() ||
+              body.name.length > 128
+            )
+              throw new InvalidRequest();
+            if ((await repo.devices.list()).length >= 64)
+              return Response.json(
+                { error: "device_limit" },
+                { status: 409, headers },
+              );
+            const id = crypto.randomUUID();
+            const token = `tyd_${btoa(
+              String.fromCharCode(
+                ...crypto.getRandomValues(new Uint8Array(32)),
+              ),
+            )
+              .replaceAll("+", "-")
+              .replaceAll("/", "_")
+              .replaceAll("=", "")}`;
+            await repo.devices.create(
+              id,
+              body.name,
+              await import("./keys").then((m) => m.hashApiKey(token)),
+            );
+            return Response.json({ id, token }, { status: 201, headers });
+          }
+          if (
+            request.method === "POST" &&
+            segments[1] &&
+            segments[2] === "revoke"
+          ) {
+            const device = await repo.devices.get(segments[1]);
+            if (!device) return new Response(null, { status: 404 });
+            await repo.devices.revoke(device.id);
+            if (this.env.CONNECTORS)
+              await this.env.CONNECTORS.get(
+                this.env.CONNECTORS.idFromName(
+                  `${this.scope().workspaceId}:${device.id}`,
+                ),
+              ).fetch("https://connector.internal/disconnect", {
+                method: "POST",
+              });
+            return Response.json({ revoked: true }, { headers });
+          }
+        }
         if (segments[0] === "events" && request.method === "POST") {
           const event = await json(request);
           if (!validEvent(event)) throw new InvalidRequest();
@@ -625,10 +678,15 @@ export class RegistryCoordinator {
             typeof body.displayName !== "string" ||
             !body.displayName.trim() ||
             body.displayName.length > 128 ||
-            body.transport !== "http" ||
+            !["http", "connector"].includes(body.transport) ||
+            (body.transport === "connector" &&
+              (body.authKind !== "none" ||
+                typeof body.connectorId !== "string" ||
+                !/^[a-zA-Z0-9_-]{1,128}$/.test(body.connectorId) ||
+                body.url != null)) ||
             !["none", "bearer", "header", "oauth"].includes(body.authKind) ||
             (body.authKind === "oauth" && !this.runtime().publicOrigin) ||
-            typeof body.url !== "string" ||
+            (body.transport === "http" && typeof body.url !== "string") ||
             (body.enabled !== undefined && typeof body.enabled !== "boolean")
           )
             return Response.json(
@@ -640,6 +698,15 @@ export class RegistryCoordinator {
               { error: "server_limit" },
               { status: 409, headers },
             );
+          // Devices are revoked through this same queue, so the check can't go stale.
+          if (body.transport === "connector") {
+            const device = await repo.devices.get(body.connectorId ?? "");
+            if (!device || device.revokedAt !== null)
+              return Response.json(
+                { error: "unknown_device" },
+                { status: 400, headers },
+              );
+          }
           // Explicit fields only; no workspace or secret can be supplied by a caller.
           await repo.servers.create({
             id: body.id,

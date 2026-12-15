@@ -285,10 +285,20 @@ importers:
         version: link:../../packages/config
 
   packages/cli:
+    dependencies:
+      '@modelcontextprotocol/client':
+        specifier: 2.4.0
+        version: 2.4.0
+      ws:
+        specifier: 8.23.1
+        version: 8.23.1
     devDependencies:
       '@toolyard/config':
         specifier: workspace:*
         version: link:../config
+      '@types/ws':
+        specifier: 8.5.10
+        version: 8.5.10
 
   packages/config: {}
 

@@ -29,6 +29,7 @@ export function productionConfiguration(env: ProductionBindings) {
     !env.DB ||
     !env.REGISTRY ||
     !env.APPROVALS ||
+    !env.CONNECTORS ||
     !env.OAUTH_KV ||
     !env.EVENTS ||
     !env.CLIENT_LIMITER ||

@@ -71,6 +71,7 @@
   ],
   "durable_objects": {
     "bindings": [
+      { "name": "CONNECTORS", "class_name": "ConnectorHub" },
       { "name": "APPROVALS", "class_name": "ApprovalDO" },
       {
         "name": "REGISTRY",
@@ -83,7 +84,8 @@
       "tag": "registry-v1",
       "new_sqlite_classes": ["RegistryCoordinator"]
     },
-    { "tag": "approvals-v1", "new_sqlite_classes": ["ApprovalDO"] }
+    { "tag": "approvals-v1", "new_sqlite_classes": ["ApprovalDO"] },
+    { "tag": "connector-v1", "new_sqlite_classes": ["ConnectorHub"] }
   ],
   "triggers": {
     "crons": ["*/5 * * * *"]

@@ -1,4 +1,4 @@
-import { hashApiKey } from "./keys";
+import { hashApiKey, sameHash } from "./keys";
 
 export { hashApiKey } from "./keys";
 
@@ -67,6 +67,7 @@ export interface GatewayBindings {
   DB: D1Database;
   REGISTRY?: DurableObjectNamespace;
   APPROVALS?: DurableObjectNamespace;
+  CONNECTORS?: DurableObjectNamespace;
   EVENTS?: Queue<GatewayEvent>;
   /** Clients, grants and token hashes; required once `oauth` is composed. */
   OAUTH_KV?: KVNamespace;
@@ -108,6 +109,7 @@ interface RequestState {
   readonly request: Request;
   readonly registry: DurableObjectNamespace | undefined;
   readonly approvals: DurableObjectNamespace | undefined;
+  readonly connectors: DurableObjectNamespace | undefined;
   readonly events: Queue<GatewayEvent> | undefined;
   readonly spans: Span[];
   trace?: Span;
@@ -187,6 +189,7 @@ export function createGateway(dependencies: GatewayDependencies) {
         keyring: dependencies.keyring,
         egress: dependencies.egress,
         signal: AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]),
+        ...(current().connectors ? { connectors: current().connectors! } : {}),
         refresh: async (serverId, seen) => {
           const namespace = current().registry;
           if (!registry || !namespace) return false;
@@ -651,6 +654,37 @@ export function createGateway(dependencies: GatewayDependencies) {
     const client = clientBucket(context.req.header("CF-Connecting-IP"));
     return client && `${dependencies.scope.workspaceId}:${client}`;
   }
+  app.get("/connectors/:device", async (context) => {
+    const bucket = clientKey(context);
+    if (!bucket || !context.env.CONNECTORS)
+      return context.json({ error: "connector_unavailable" }, 503);
+    if (!(await context.env.CLIENT_LIMITER.limit({ key: bucket })).success)
+      return limited(context);
+    if (context.req.header("Origin"))
+      return context.json({ error: "forbidden" }, 403);
+    const token = /^Bearer (tyd_[A-Za-z0-9_-]{43})$/i.exec(
+      context.req.header("Authorization") ?? "",
+    )?.[1];
+    const device = await repositories(
+      context.env.DB,
+      dependencies.scope,
+    ).devices.get(context.req.param("device"));
+    if (
+      !token ||
+      !device ||
+      device.revokedAt !== null ||
+      !sameHash(await hashApiKey(token), device.tokenHash)
+    )
+      return unauthorized(context, bucket);
+    const stub = context.env.CONNECTORS.get(
+      context.env.CONNECTORS.idFromName(
+        `${dependencies.scope.workspaceId}:${device.id}`,
+      ),
+    );
+    return (await stub.fetch("https://connector.internal/socket", {
+      headers: Object.fromEntries(context.req.raw.headers),
+    })) as unknown as Response;
+  });
   app.all("/admin/*", async (context) => {
     context.header("Cache-Control", "no-store");
     const bucket = clientKey(context);
@@ -962,6 +996,7 @@ export function createGateway(dependencies: GatewayDependencies) {
         request: context.req.raw,
         registry: context.env.REGISTRY,
         approvals: context.env.APPROVALS,
+        connectors: context.env.CONNECTORS,
         events: context.env.EVENTS,
         spans: [],
       },

@@ -68,3 +68,5 @@ export class TestApprovalDO extends ApprovalDO {
     };
   }
 }
+
+export { ConnectorHub } from "../../apps/gateway/src/connectors";

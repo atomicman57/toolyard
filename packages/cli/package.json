@@ -11,7 +11,12 @@
     "build": "tsc --project tsconfig.json --noEmit false --outDir dist --rootDir src"
   },
   "devDependencies": {
-    "@toolyard/config": "workspace:*"
+    "@toolyard/config": "workspace:*",
+    "@types/ws": "8.5.10"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "ws": "8.23.1"
+  }
 }
