@@ -197,10 +197,12 @@ describe("registry fan-out streams", () => {
     expect((await listen(target, "revoked-before")).status).toBe(401);
   });
   it("coalesces a burst of changes into one notification", async () => {
-    const target = coordinator({ delay: 150 });
+    // A wide window keeps this independent of machine load: all five changes
+    // land well inside it, and the read outlasts it.
+    const target = coordinator({ delay: 1000 });
     const stream = await listen(target, "agent-2");
     await Promise.all(Array.from({ length: 5 }, () => touch(target)));
-    const seen = await frames(stream, 400);
+    const seen = await frames(stream, 1500);
     expect(
       seen.filter((frame) =>
         frame.includes("notifications/tools/list_changed"),
@@ -222,10 +224,13 @@ describe("registry fan-out streams", () => {
         fastFrames++;
       }
     })();
-    // The stream buffers 16 frames; the 17th publish finds no room and closes it.
+    // One delivery per change: wait until the reading stream sees each one, so
+    // nothing coalesces. 16 frames fill the slow buffer; the next publish closes it.
     for (let i = 0; i < 18; i++) {
+      const before = fastFrames;
       await touch(target);
-      await sleep(10);
+      const deadline = Date.now() + 2000;
+      while (fastFrames === before && Date.now() < deadline) await sleep(2);
     }
     const seen = await frames(slow, 200);
     expect(seen.at(-1)).toBe("<closed>");
