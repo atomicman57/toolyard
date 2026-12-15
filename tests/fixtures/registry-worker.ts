@@ -29,3 +29,27 @@ export class TestRegistryCoordinator extends RegistryCoordinator {
   }
 }
 export default { fetch: () => new Response(null, { status: 404 }) };
+
+import {
+  ApprovalDO,
+  type ApprovalRuntime,
+} from "../../apps/gateway/src/approvals";
+export class TestApprovalDO extends ApprovalDO {
+  protected override runtime(): ApprovalRuntime {
+    return {
+      keyring: {
+        currentVersion: 1,
+        get: () =>
+          crypto.subtle.importKey(
+            "raw",
+            new Uint8Array(32).fill(7),
+            "AES-GCM",
+            false,
+            ["encrypt", "decrypt"],
+          ),
+      },
+      ttlMs: this.ctx.id.name?.startsWith("quota") ? 600_000 : 1500,
+      ...(this.ctx.id.name === "retention" ? { retentionMs: 50 } : {}),
+    };
+  }
+}

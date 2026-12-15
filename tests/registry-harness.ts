@@ -32,7 +32,11 @@ export async function grantFakeTools(
 }
 
 export async function registryHarness(
-  options: { grantDefaultAgent?: boolean; nativeLimiter?: boolean } = {},
+  options: {
+    grantDefaultAgent?: boolean;
+    nativeLimiter?: boolean;
+    approvals?: boolean;
+  } = {},
 ) {
   const { grantDefaultAgent = false, nativeLimiter = false } = options;
   let mf: Miniflare;
@@ -159,6 +163,15 @@ export async function registryHarness(
           env: {
             DB,
             REGISTRY,
+            ...(options.approvals
+              ? {
+                  APPROVALS: {
+                    type: "durable-object" as const,
+                    worker: "coordinator",
+                    exportName: "TestApprovalDO",
+                  },
+                }
+              : {}),
             DOWNSTREAM,
             OAUTH_KV: { type: "kv" as const, id: "oauth" },
             ...(id === "limited"
@@ -202,6 +215,7 @@ export async function registryHarness(
           compatibilityFlags: ["nodejs_als"],
           manifest: coordinator,
           exports: {
+            TestApprovalDO: { type: "durable-object", storage: "sqlite" },
             TestRegistryCoordinator: {
               type: "durable-object",
               storage: "sqlite",

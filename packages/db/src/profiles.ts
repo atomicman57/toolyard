@@ -4,6 +4,9 @@ import type { D1Database } from "@cloudflare/workers-types";
  */
 export const LIMITS = {
   agents: 1000,
+  /** Undecided approvals. Agents choose operation IDs, so these bound the queue. */
+  pendingApprovalsPerAgent: 16,
+  pendingApprovalsPerWorkspace: 256,
   profiles: 64,
   membershipsPerAgent: 64,
   rules: 256,

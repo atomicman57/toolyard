@@ -33,6 +33,7 @@ export default {
     if (!application)
       application = createGateway({
         scope: workspaceScope("workspace-a"),
+        ...(env.APPROVALS ? { approvals: { holdMs: 0 } } : {}),
         // Registry mode wherever the suite binds the coordinator.
         ...(env.REGISTRY ? { registry: { core } } : {}),
         ...(env.OAUTH_KV
