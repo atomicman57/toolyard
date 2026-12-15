@@ -51,6 +51,12 @@ zeroization of all internal crypto/GC copies. Plaintext is returned only to the
 trusted caller for immediate credential injection; handlers must never return or
 log it. Crypto/database errors expose stable codes, with no original cause.
 
+Random 96-bit GCM wrapping IVs require a conservative ceiling of approximately
+2^32 encryptions per KEK across all workspaces (including rewraps). Rotate well
+before that ceiling and track usage in the future key management service; this
+PR does not implement a usage counter. Rotation records `rotated_at` in Unix
+milliseconds independently of credential `updated_at`. Downgrades are rejected.
+
 ## Consequences and alternatives
 
 Local integration tests use real workerd D1 through Miniflare without credentials.
@@ -75,9 +81,3 @@ configuration must independently verify current platform limits and pricing.
 - [D1 foreign keys](https://developers.cloudflare.com/d1/sql-api/foreign-keys/)
 - [Miniflare](https://developers.cloudflare.com/workers/testing/miniflare/)
 - [WebCrypto AES-GCM](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/encrypt#aes-gcm)
-
-Random 96-bit GCM wrapping IVs require a conservative ceiling of approximately
-2^32 encryptions per KEK across all workspaces (including rewraps). Rotate well
-before that ceiling and track usage in the future key management service; this
-PR does not implement a usage counter. Rotation records `rotated_at` in Unix
-milliseconds independently of credential `updated_at`. Downgrades are rejected.

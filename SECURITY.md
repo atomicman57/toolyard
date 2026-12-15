@@ -108,3 +108,15 @@ answers, IPv4-mapped IPv6, resolved IPv6 pins, DNS rebinding between requests, I
 aliases, local names, ports, every 3xx status, malformed JSON, empty and
 non-empty batches, `isError` passthrough, each rate-limit budget, unauthenticated GET/OPTIONS, oversized bodies/results, expired and
 undecryptable credentials, two enabled servers and the real fail-closed entry.
+
+## Registry composition
+
+See [registry boundaries and operations](docs/registry.md). Only trusted owner
+sessions authorize registry writes. Definition approval is exact-version CAS;
+all executable fingerprint/policy semantics remain injected owner contracts.
+The workspace Durable Object is the sole writer and fan-out coordinator. SSE
+notifications contain no definitions or names, have bounded buffers/lifetimes,
+and trigger policy-filtered refetches. Object restarts disconnect streams; no
+notification replay or exactly-once delivery is promised. Live definition checks
+on calls bypass the short v0 catalog cache. History retention and an operational
+production egress adapter remain prerequisites for real-service deployment.

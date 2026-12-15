@@ -1,0 +1,582 @@
+import type {
+  D1Database,
+  DurableObjectNamespace,
+  DurableObjectState,
+} from "@cloudflare/workers-types";
+import type { RegistryCore } from "@toolyard/core";
+import {
+  repositories,
+  type Server,
+  sameOrigin,
+  workspaceScope,
+} from "@toolyard/db";
+import {
+  DownstreamError,
+  type PinnedEgress,
+  publicTool,
+  type WatchableDownstream,
+  withDownstream,
+} from "@toolyard/proxy";
+import { type Keyring, vault } from "@toolyard/vault";
+
+export interface RegistryBindings {
+  DB: D1Database;
+  REGISTRY: DurableObjectNamespace;
+  MAINTENANCE_WORKSPACES?: string;
+}
+export interface RegistryRuntime {
+  readonly core: RegistryCore;
+  readonly keyring: Keyring;
+  readonly egress: PinnedEgress;
+}
+/** Raised for malformed admin input; mapped to 400 rather than 503. */
+class InvalidRequest extends Error {}
+const FINGERPRINT = /^[a-f0-9]{64}$/;
+interface Listener {
+  readonly controller: ReadableStreamDefaultController<Uint8Array>;
+  readonly agent: string;
+  readonly subscription: string | number | undefined;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+/** One named object per workspace is the sole registry writer and deployment-wide
+ * fan-out point. HTTP callers cannot reach it without the gateway auth boundary.
+ * No naming/fingerprint implementation or secret binding is shipped here.
+ */
+export class RegistryCoordinator {
+  constructor(
+    protected readonly ctx: DurableObjectState,
+    protected readonly env: RegistryBindings,
+  ) {}
+  /** Stream caps: per workspace, and per agent so one agent can't take them all. */
+  protected readonly maxStreams: number = 128;
+  protected readonly maxStreamsPerAgent: number = 4;
+  /** Changes inside this window reach each listener as one list_changed frame. */
+  protected readonly publishDelayMs: number = 250;
+  /** Upstream list_changed notices for one server start at most one sync per
+   * interval: the first runs at once, any others in the window fold into one
+   * trailing sync, so a noisy upstream cannot drive a full resync per notice.
+   */
+  protected readonly resyncIntervalMs: number = 2000;
+  private queue: Promise<unknown> = Promise.resolve();
+  private publishTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly listeners = new Set<Listener>();
+  private readonly watches = new Map<string, AbortController>();
+  private readonly watchRetries = new Map<
+    string,
+    { attempts: number; at: number }
+  >();
+  private readonly resyncs = new Map<
+    string,
+    { last: number; timer: ReturnType<typeof setTimeout> | undefined }
+  >();
+  protected runtime(): RegistryRuntime {
+    throw new Error("Owner composition required");
+  }
+  private scope() {
+    if (!this.ctx.id.name) throw new Error("Named workspace object required");
+    return workspaceScope(this.ctx.id.name);
+  }
+  private repo() {
+    return repositories(this.env.DB, this.scope());
+  }
+  private serialize<T>(action: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(action);
+    this.queue = result.catch(() => {});
+    return result;
+  }
+  private frame(method: string, subscription?: string | number): Uint8Array {
+    return new TextEncoder().encode(
+      `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", method, ...(subscription !== undefined ? { params: { _meta: { "io.modelcontextprotocol/subscriptionId": subscription }, ...(method === "notifications/subscriptions/acknowledged" ? { notifications: { toolsListChanged: true } } : {}) } } : {}) })}\n\n`,
+    );
+  }
+  private close(listener: Listener) {
+    this.listeners.delete(listener);
+    clearTimeout(listener.timer);
+    try {
+      listener.controller.close();
+    } catch {
+      /* Disconnected consumer. */
+    }
+  }
+  /** Coalesces bursts (bulk approvals, resyncs) into one invalidation per window. */
+  private publish() {
+    if (this.publishTimer !== undefined) return;
+    this.publishTimer = setTimeout(() => {
+      this.publishTimer = undefined;
+      this.ctx.waitUntil(this.deliver());
+    }, this.publishDelayMs);
+  }
+  private async deliver() {
+    // Notifications contain no names or definitions. Each agent refetches through
+    // its current policy; revoked agents' streams are closed before delivery.
+    const listeners = [...this.listeners];
+    let active: Set<string> | undefined;
+    try {
+      active = await this.repo().agents.active(
+        listeners.map((listener) => listener.agent),
+      );
+    } catch (error) {
+      // Fail safe: a failed revocation check must not silently drop every
+      // stream. The frame carries no tool data and each refetch re-authenticates,
+      // so a revoked agent learns nothing; its stream closes on the next check.
+      console.error(
+        JSON.stringify({
+          event: "registry.fanout.revocation_check_failed",
+          listeners: listeners.length,
+          error: error instanceof Error ? error.message : "unknown",
+        }),
+      );
+    }
+    for (const listener of listeners) {
+      // A consumer that has not drained its backlog is closed, not buffered.
+      if (
+        (active !== undefined && !active.has(listener.agent)) ||
+        (listener.controller.desiredSize ?? 0) <= 0
+      ) {
+        this.close(listener);
+        continue;
+      }
+      try {
+        listener.controller.enqueue(
+          this.frame("notifications/tools/list_changed", listener.subscription),
+        );
+      } catch {
+        this.close(listener);
+      }
+    }
+  }
+  private async connect<T>(
+    server: Server,
+    action: (remote: WatchableDownstream) => Promise<T>,
+    signal: AbortSignal,
+  ): Promise<T> {
+    if (
+      !server.enabled ||
+      server.transport !== "http" ||
+      server.authKind !== "bearer" ||
+      !server.url
+    )
+      throw new Error("unsupported_server");
+    const secret = await this.repo().secrets.get(server.id, "bearer");
+    if (
+      !secret ||
+      (secret.expiresAt !== null && secret.expiresAt <= Date.now())
+    )
+      throw new Error("credential_unavailable");
+    const runtime = this.runtime();
+    const bytes = await vault(runtime.keyring).open(
+      {
+        workspaceId: this.scope().workspaceId,
+        serverId: server.id,
+        field: "bearer",
+      },
+      secret,
+    );
+    try {
+      return await withDownstream(
+        {
+          url: server.url,
+          bearer: new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+          signal,
+          egress: runtime.egress,
+        },
+        action,
+      );
+    } finally {
+      bytes.fill(0);
+    }
+  }
+  private async sync(server: Server) {
+    const repo = this.repo();
+    const fresh = await repo.servers.get(server.id);
+    if (!fresh) throw new Error("not_found");
+    server = fresh;
+    const health = await repo.catalog.health(server.id);
+    if (health && health.openUntil > Date.now())
+      throw new Error("circuit_open");
+    const before = await repo.catalog.list(server.id);
+    try {
+      const tools = await this.connect(
+        server,
+        (remote) => remote.list(),
+        AbortSignal.timeout(5000),
+      );
+      const definitions = await Promise.all(
+        tools.map(async (tool) => {
+          const definition = publicTool(tool);
+          const fingerprint = await this.runtime().core.fingerprint(definition);
+          if (!FINGERPRINT.test(fingerprint))
+            throw new Error("invalid_fingerprint");
+          return {
+            name: tool.name,
+            fingerprint,
+            definition: JSON.stringify(definition),
+          };
+        }),
+      );
+      await repo.catalog.sync(server.id, definitions, Date.now());
+      const after = await repo.catalog.list(server.id);
+      // Quarantining/removing an approved definition must also invalidate old lists.
+      if (
+        health?.status === "down" ||
+        before.some(
+          (old) =>
+            old.approvedFingerprint &&
+            !after.some(
+              (next) =>
+                next.name === old.name &&
+                next.approvedFingerprint === old.approvedFingerprint,
+            ),
+        )
+      )
+        this.publish();
+      return after;
+    } catch (error) {
+      // Only upstream transport/protocol failures count toward marking a server
+      // down. Local faults (credentials, vault, fingerprinting, quotas, D1) are
+      // not the server's health and must not open its circuit.
+      if (error instanceof DownstreamError) {
+        await repo.catalog.failure(server.id, Date.now());
+        if ((await repo.catalog.health(server.id))?.status === "down")
+          this.publish();
+      }
+      throw new Error("sync_failed");
+    }
+  }
+  private startWatch(server: Server) {
+    if (
+      this.watches.has(server.id) ||
+      (this.watchRetries.get(server.id)?.at ?? 0) > Date.now()
+    )
+      return;
+    let failed = false;
+    const controller = new AbortController();
+    this.watches.set(server.id, controller);
+    this.ctx.waitUntil(
+      this.connect(
+        server,
+        (remote) =>
+          remote.watch(async () => {
+            this.requestResync(server);
+          }),
+        AbortSignal.any([controller.signal, AbortSignal.timeout(55_000)]),
+      )
+        .catch(() => {
+          failed = true;
+        })
+        .finally(async () => {
+          this.watches.delete(server.id);
+          const attempts = failed
+            ? Math.min(6, (this.watchRetries.get(server.id)?.attempts ?? 0) + 1)
+            : 0;
+          const at =
+            Date.now() + (failed ? Math.min(60000, 1000 * 2 ** attempts) : 1);
+          this.watchRetries.set(server.id, { attempts, at });
+          await this.ctx.storage.setAlarm(at);
+        }),
+    );
+  }
+  private requestResync(server: Server) {
+    const state = this.resyncs.get(server.id) ?? {
+      last: Number.NEGATIVE_INFINITY,
+      timer: undefined,
+    };
+    this.resyncs.set(server.id, state);
+    if (state.timer !== undefined) return;
+    state.timer = setTimeout(
+      () => {
+        state.timer = undefined;
+        state.last = Date.now();
+        // sync() re-reads the server and records upstream health itself.
+        this.ctx.waitUntil(
+          this.serialize(() => this.sync(server)).catch(() => {}),
+        );
+      },
+      Math.max(0, state.last + this.resyncIntervalMs - Date.now()),
+    );
+  }
+  async alarm(): Promise<void> {
+    await this.serialize(async () => {
+      for (const server of await this.repo().servers.list())
+        if (server.enabled) {
+          const health = await this.repo().catalog.health(server.id);
+          if (!health || health.openUntil <= Date.now())
+            this.startWatch(server);
+        }
+    });
+    await this.ctx.storage.setAlarm(Date.now() + 30_000);
+  }
+  async fetch(request: Request): Promise<Response> {
+    const headers = { "Cache-Control": "no-store" };
+    try {
+      this.runtime();
+      const url = new URL(request.url);
+      const segments = url.pathname
+        .split("/")
+        .filter(Boolean)
+        .map(decodeURIComponent);
+      if (segments[0] === "listen" && request.method === "POST") {
+        const body = (await request.json()) as {
+          agent: string;
+          subscription?: string | number;
+        };
+        const agent = await this.repo().agents.get(body.agent);
+        if (!agent || agent.revokedAt !== null)
+          return new Response(null, { status: 401, headers });
+        if (
+          this.listeners.size >= this.maxStreams ||
+          [...this.listeners].filter((item) => item.agent === agent.id)
+            .length >= this.maxStreamsPerAgent
+        )
+          return new Response(null, { status: 429, headers });
+        let listener: Listener;
+        const stream = new ReadableStream<Uint8Array>(
+          {
+            start: (controller) => {
+              listener = {
+                controller,
+                agent: agent.id,
+                subscription: body.subscription,
+                timer: setTimeout(() => this.close(listener), 60_000),
+              };
+              this.listeners.add(listener);
+              if (body.subscription !== undefined)
+                controller.enqueue(
+                  this.frame(
+                    "notifications/subscriptions/acknowledged",
+                    body.subscription,
+                  ),
+                );
+              else
+                controller.enqueue(
+                  new TextEncoder().encode(
+                    ": connected; refetch tools on reconnect\n\n",
+                  ),
+                );
+            },
+            cancel: () => this.close(listener),
+          },
+          { highWaterMark: 16 },
+        );
+        request.signal.addEventListener("abort", () => this.close(listener), {
+          once: true,
+        });
+        return new Response(stream, {
+          headers: { ...headers, "Content-Type": "text/event-stream" },
+        });
+      }
+      return await this.serialize(async () => {
+        const repo = this.repo();
+        const id = segments[1];
+        if (request.method === "GET" && segments[0] === "servers")
+          return Response.json(await repo.servers.list(), { headers });
+        if (request.method === "GET" && segments[0] === "tools")
+          return Response.json(await repo.catalog.list(), { headers });
+        if (request.method === "POST" && segments[0] === "servers" && !id) {
+          const body = (await json(request)) as Parameters<
+            typeof repo.servers.create
+          >[0];
+          if (
+            !body ||
+            typeof body.id !== "string" ||
+            !/^[a-zA-Z0-9_-]{1,64}$/.test(body.id) ||
+            typeof body.slug !== "string" ||
+            !/^[a-z][a-z0-9_-]{0,47}$/.test(body.slug) ||
+            typeof body.displayName !== "string" ||
+            !body.displayName.trim() ||
+            body.displayName.length > 128 ||
+            body.transport !== "http" ||
+            body.authKind !== "bearer" ||
+            typeof body.url !== "string" ||
+            (body.enabled !== undefined && typeof body.enabled !== "boolean")
+          )
+            return Response.json(
+              { error: "invalid_server" },
+              { status: 400, headers },
+            );
+          if ((await repo.servers.list()).length >= 64)
+            return Response.json(
+              { error: "server_limit" },
+              { status: 409, headers },
+            );
+          // Explicit fields only; no workspace or secret can be supplied by a caller.
+          await repo.servers.create({
+            id: body.id,
+            slug: body.slug,
+            displayName: body.displayName,
+            transport: body.transport,
+            url: body.url ?? null,
+            connectorId: body.connectorId ?? null,
+            authKind: body.authKind,
+            enabled: body.enabled ?? false,
+            createdAt: Date.now(),
+          });
+          return Response.json({ created: true }, { status: 201, headers });
+        }
+        if (segments[0] === "servers" && id) {
+          const server = await repo.servers.get(id);
+          if (!server) return new Response(null, { status: 404, headers });
+          if (request.method === "PATCH" && segments.length === 2) {
+            const body = (await json(request)) as {
+              displayName?: string;
+              url?: string;
+              enabled?: boolean;
+            };
+            if (
+              !body ||
+              (body.enabled !== undefined &&
+                typeof body.enabled !== "boolean") ||
+              (body.url !== undefined && typeof body.url !== "string") ||
+              (body.displayName !== undefined &&
+                (typeof body.displayName !== "string" ||
+                  !body.displayName.trim() ||
+                  body.displayName.length > 128))
+            )
+              return Response.json(
+                { error: "invalid_server" },
+                { status: 400, headers },
+              );
+            // An endpoint change clears the catalog and health in the same batch,
+            // and a change of origin also deletes the stored credential, which
+            // must be re-entered for the new host (see servers.update).
+            const updated = await repo.servers.update(id, {
+              ...(body.displayName !== undefined
+                ? { displayName: body.displayName }
+                : {}),
+              ...(body.url !== undefined ? { url: body.url } : {}),
+              ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+            });
+            // A lost compare-and-swap means a concurrent write moved the
+            // endpoint after it was read; nothing changed, so the caller re-reads.
+            if (!updated)
+              return Response.json(
+                { error: "conflict", updated: false },
+                { status: 409, headers },
+              );
+            this.stopWatch(id);
+            this.publish();
+            return Response.json(
+              {
+                updated,
+                credentialCleared:
+                  body.url !== undefined && !sameOrigin(server.url, body.url),
+              },
+              { headers },
+            );
+          }
+          if (request.method === "DELETE") {
+            this.stopWatch(id);
+            await repo.servers.remove(id);
+            this.publish();
+            return new Response(null, { status: 204, headers });
+          }
+          if (request.method === "POST" && segments[2] === "sync") {
+            const tools = await this.sync(server);
+            this.startWatch(server);
+            return Response.json(tools, { headers });
+          }
+          if (request.method === "POST" && segments[2] === "approve") {
+            const body = (await json(request)) as {
+              name?: unknown;
+              fingerprint?: unknown;
+            } | null;
+            if (
+              typeof body?.name !== "string" ||
+              typeof body.fingerprint !== "string" ||
+              !FINGERPRINT.test(body.fingerprint)
+            )
+              throw new InvalidRequest();
+            const approved = await repo.catalog.approve(
+              id,
+              body.name,
+              body.fingerprint,
+            );
+            if (approved) this.publish();
+            return Response.json(
+              { approved },
+              { status: approved ? 200 : 409, headers },
+            );
+          }
+        }
+        if (segments[0] === "health" && request.method === "POST") {
+          for (const server of await repo.servers.list())
+            if (server.enabled) {
+              try {
+                await this.sync(server);
+                this.startWatch(server);
+              } catch {
+                /* Health already recorded; continue other servers. */
+              }
+            }
+          return Response.json({ checked: true }, { headers });
+        }
+        return new Response(null, { status: 404, headers });
+      });
+    } catch (error) {
+      // Malformed JSON, %-encoding or fields are the caller's fault, not ours.
+      if (error instanceof InvalidRequest || error instanceof URIError)
+        return Response.json(
+          { error: "invalid_request" },
+          { status: 400, headers },
+        );
+      return Response.json(
+        { error: "registry_unavailable" },
+        { status: 503, headers },
+      );
+    }
+  }
+  private stopWatch(id: string) {
+    this.watches.get(id)?.abort();
+    this.watchRetries.delete(id);
+    clearTimeout(this.resyncs.get(id)?.timer);
+    this.resyncs.delete(id);
+  }
+}
+async function json(request: Request): Promise<unknown> {
+  try {
+    return await request.json();
+  } catch {
+    throw new InvalidRequest();
+  }
+}
+/** Probes every listed workspace, even when some fail, then reports failures. */
+export async function maintainRegistry(env: RegistryBindings): Promise<void> {
+  const results = await Promise.allSettled(
+    (env.MAINTENANCE_WORKSPACES ?? "")
+      .split(",")
+      .filter(Boolean)
+      .map(async (workspace) => {
+        const scope = workspaceScope(workspace);
+        const response = await env.REGISTRY.get(
+          env.REGISTRY.idFromName(scope.workspaceId),
+        ).fetch("https://registry/health", { method: "POST" });
+        if (!response.ok) throw new Error(`Registry maintenance ${workspace}`);
+      }),
+  );
+  const failed = results.filter((result) => result.status === "rejected");
+  if (failed.length)
+    throw new AggregateError(
+      failed.map((result) => result.reason),
+      `Registry maintenance failed for ${failed.length} workspace(s)`,
+    );
+}
+
+/** Normalize Workers' published types at the standard Fetch API boundary. */
+export async function registryRequest(
+  namespace: DurableObjectNamespace,
+  workspace: string,
+  path: string,
+  method: string,
+  body?: string,
+): Promise<Response> {
+  const response = await namespace
+    .get(namespace.idFromName(workspace))
+    .fetch(`https://registry${path}`, {
+      method,
+      ...(body !== undefined ? { body } : {}),
+    });
+  return new Response(response.body as unknown as ReadableStream<Uint8Array>, {
+    status: response.status,
+    headers: Object.fromEntries(response.headers),
+  });
+}

@@ -177,6 +177,8 @@ describe("Worker gateway over real MCP HTTP", () => {
         ]);
         if (mode === "auto")
           expect(result).toMatchObject({ ttlMs: 0, cacheScope: "private" });
+        // Single-server mode has no change feed, so it must not promise one.
+        expect(sdk.getServerCapabilities()?.tools?.listChanged).toBeUndefined();
         const call = await sdk.callTool({
           name: "demo__echo",
           arguments: { message: "fake greeting" },

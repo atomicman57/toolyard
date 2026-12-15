@@ -24,6 +24,11 @@ export interface Downstream {
   list(): Promise<Tool[]>;
   call(name: string, args: Record<string, unknown>): Promise<CallToolResult>;
 }
+/** Adds upstream change subscriptions; only the registry coordinator watches. */
+export interface WatchableDownstream extends Downstream {
+  /** Resolves when the operation's signal aborts. */
+  watch(onChange: () => Promise<void>): Promise<void>;
+}
 export interface DownstreamOptions {
   readonly url: string;
   readonly bearer: string;
@@ -33,7 +38,7 @@ export interface DownstreamOptions {
 /** One authenticated connection per operation. Never receives an agent's credential. */
 export async function withDownstream<T>(
   options: DownstreamOptions,
-  operation: (server: Downstream) => Promise<T>,
+  operation: (server: WatchableDownstream) => Promise<T>,
 ): Promise<T> {
   let url: URL;
   try {
@@ -94,6 +99,29 @@ export async function withDownstream<T>(
   try {
     await safe(() => client.connect(transport));
     return await operation({
+      watch: async (onChange) => {
+        client.setNotificationHandler(
+          "notifications/tools/list_changed",
+          onChange,
+        );
+        const modern = client.getProtocolEra() === "modern";
+        const subscription = modern
+          ? await client.listen(
+              { toolsListChanged: true },
+              { signal: options.signal },
+            )
+          : undefined;
+        try {
+          if (!options.signal.aborted)
+            await new Promise<void>((resolve) =>
+              options.signal.addEventListener("abort", () => resolve(), {
+                once: true,
+              }),
+            );
+        } finally {
+          await subscription?.close();
+        }
+      },
       list: () =>
         safe(async () => {
           const tools: Tool[] = [];

@@ -4,6 +4,7 @@ import {
 } from "../../apps/gateway/src/app";
 import production from "../../apps/gateway/src/index";
 import { workspaceScope } from "../../packages/db/src/index";
+import { fingerprint } from "./registry-core";
 
 interface Bindings extends GatewayBindings {
   DOWNSTREAM: { fetch: typeof fetch };
@@ -22,6 +23,12 @@ export default {
     if (!application)
       application = createGateway({
         scope: workspaceScope("workspace-a"),
+        // Registry mode wherever the suite binds the coordinator.
+        ...(env.REGISTRY ? { registry: { core: { fingerprint } } } : {}),
+        authenticateAdmin: async (request) =>
+          request.headers.get("x-test-admin") === "approved"
+            ? workspaceScope("workspace-a")
+            : undefined,
         core: {
           exposedName: (slug, name) => `${slug}__${name}`,
           decide: ({ toolName, agentId }) =>

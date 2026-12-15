@@ -41,5 +41,22 @@
       "namespace_id": "1003",
       "simple": { "limit": 300, "period": 60 }
     }
-  ]
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "REGISTRY",
+        "class_name": "RegistryCoordinator"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "registry-v1",
+      "new_sqlite_classes": ["RegistryCoordinator"]
+    }
+  ],
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  }
 }

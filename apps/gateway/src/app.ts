@@ -1,16 +1,24 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { D1Database } from "@cloudflare/workers-types";
+import type {
+  D1Database,
+  DurableObjectNamespace,
+} from "@cloudflare/workers-types";
 import {
   INVALID_PARAMS,
   ProtocolError,
   Server,
 } from "@modelcontextprotocol/server";
-import type { GatewayCore } from "@toolyard/core";
-import { repositories, type WorkspaceScope } from "@toolyard/db";
+import type { GatewayCore, RegistryCore } from "@toolyard/core";
+import {
+  type Server as RegisteredServer,
+  repositories,
+  type WorkspaceScope,
+} from "@toolyard/db";
 import {
   type Downstream,
   MAX_ARGUMENT_BYTES,
   type PinnedEgress,
+  publicTool,
   type Tool,
   withDownstream,
 } from "@toolyard/proxy";
@@ -18,6 +26,8 @@ import { type Keyring, vault } from "@toolyard/vault";
 import { createMcpHandler } from "agents/mcp/server";
 import { type Context, Hono } from "hono";
 import ipaddr from "ipaddr.js";
+import { boundedBody } from "./body";
+import { registryRequest } from "./registry";
 
 export interface RateLimiter {
   limit(input: { key: string }): Promise<{ success: boolean }>;
@@ -25,6 +35,7 @@ export interface RateLimiter {
 /** Budgets are configured in wrangler.jsonc; all three key by workspace. */
 export interface GatewayBindings {
   DB: D1Database;
+  REGISTRY?: DurableObjectNamespace;
   /** Every request, before D1: bounds database reads per client network. */
   CLIENT_LIMITER: RateLimiter;
   /** Strict: charged only by missing, malformed or rejected credentials. */
@@ -39,11 +50,22 @@ export interface GatewayDependencies {
   readonly core: GatewayCore;
   readonly keyring: Keyring;
   readonly egress: PinnedEgress;
+  /** Registry mode: pinned, approved catalogs from D1 via the REGISTRY Durable
+   * Object, with list_changed fan-out. Without it the gateway proxies exactly one
+   * enabled server live. The mode is fixed at composition, never inferred from
+   * which bindings happen to exist.
+   */
+  readonly registry?: { readonly core: RegistryCore };
+  readonly authenticateAdmin?: (
+    request: Request,
+    env: GatewayBindings,
+  ) => Promise<WorkspaceScope | undefined>;
 }
 interface RequestState {
   readonly agentId: string;
   readonly repo: ReturnType<typeof repositories>;
   readonly request: Request;
+  readonly registry: DurableObjectNamespace | undefined;
 }
 /** Rate-limit bucket for the trusted Cloudflare client address. IPv6 clients
  * control a whole /64, so they share one bucket; IPv4 (and IPv4-mapped IPv6)
@@ -89,6 +111,9 @@ export function createGateway(dependencies: GatewayDependencies) {
     return value;
   }
   const notFound = () => new ProtocolError(INVALID_PARAMS, "Tool not found");
+  /** `server` pins the call to one registered server; `fresh` bypasses the
+   * short list cache, for checks that must see the upstream as it is now.
+   */
   async function downstream<T>(
     operation: (
       remote: Downstream,
@@ -96,15 +121,17 @@ export function createGateway(dependencies: GatewayDependencies) {
         ReturnType<RequestState["repo"]["servers"]["list"]>
       >[number],
     ) => Promise<T>,
+    options: { server?: RegisteredServer; fresh?: boolean } = {},
   ): Promise<T> {
+    const selected = options.server;
     const { repo, request } = current();
     const enabled = (await repo.servers.list()).filter(
       (server) => server.enabled,
     );
     // This slice deliberately supports one bearer HTTP server. Registry aggregation follows.
-    const server = enabled[0];
+    const server = selected ?? enabled[0];
     if (
-      enabled.length !== 1 ||
+      (!selected && enabled.length !== 1) ||
       !server ||
       server.transport !== "http" ||
       server.authKind !== "bearer" ||
@@ -142,6 +169,7 @@ export function createGateway(dependencies: GatewayDependencies) {
             {
               call: (name, args) => remote.call(name, args),
               list: async () => {
+                if (options.fresh) return remote.list();
                 const key = JSON.stringify([
                   server.id,
                   server.url,
@@ -191,16 +219,78 @@ export function createGateway(dependencies: GatewayDependencies) {
       a.exposed < b.exposed ? -1 : a.exposed > b.exposed ? 1 : 0,
     );
   }
+  async function registryEntries() {
+    const { repo, agentId } = current();
+    const [servers, catalog, health] = await Promise.all([
+      repo.servers.list(),
+      repo.catalog.list(),
+      repo.catalog.healthAll(),
+    ]);
+    const down = new Set(
+      health
+        .filter((entry) => entry.status === "down")
+        .map((entry) => entry.serverId),
+    );
+    const result: Array<{
+      tool: Tool;
+      exposed: string;
+      fingerprint: string;
+      server: RegisteredServer;
+    }> = [];
+    for (const entry of catalog) {
+      const server = servers.find((server) => server.id === entry.serverId);
+      if (
+        !server?.enabled ||
+        down.has(server.id) ||
+        entry.approvedDefinition === null ||
+        entry.approvedFingerprint !== entry.fingerprint
+      )
+        continue;
+      // Serve the exact text the admin approved, never the latest observation.
+      const tool = publicTool(JSON.parse(entry.approvedDefinition) as Tool);
+      if (
+        (await dependencies.core.decide({
+          agentId,
+          workspaceId: dependencies.scope.workspaceId,
+          serverId: server.id,
+          serverSlug: server.slug,
+          toolName: tool.name,
+          rules: [],
+        })) !== "allow"
+      )
+        continue;
+      const exposed = dependencies.core.exposedName(server.slug, tool.name);
+      if (
+        !/^[a-zA-Z0-9_-]{1,64}$/.test(exposed) ||
+        result.some((item) => item.exposed === exposed)
+      )
+        throw new Error("Invalid catalog");
+      result.push({ tool, exposed, fingerprint: entry.fingerprint, server });
+    }
+    if (result.length > 256) throw new Error("Catalog too large");
+    return result.sort((a, b) =>
+      a.exposed < b.exposed ? -1 : a.exposed > b.exposed ? 1 : 0,
+    );
+  }
+  const registry = dependencies.registry;
   const handler = createMcpHandler(() => {
     const server = new Server(
       { name: "toolyard", version: "0.0.0" },
       {
-        capabilities: { tools: {} },
+        // Only registry mode has a change feed to announce.
+        capabilities: { tools: registry ? { listChanged: true } : {} },
         cacheHints: { "tools/list": { ttlMs: 0, cacheScope: "private" } },
       },
     );
     server.setRequestHandler("tools/list", async () => {
       try {
+        if (registry)
+          return {
+            tools: (await registryEntries()).map(({ tool, exposed }) => ({
+              ...tool,
+              name: exposed,
+            })),
+          };
         return await downstream(async (remote, registered) => ({
           tools: (await visible(remote, registered)).map(
             ({ tool, exposed }) => ({ ...tool, name: exposed }),
@@ -212,6 +302,41 @@ export function createGateway(dependencies: GatewayDependencies) {
     });
     server.setRequestHandler("tools/call", async (request) => {
       try {
+        if (registry) {
+          const entry = (await registryEntries()).find(
+            (item) => item.exposed === request.params.name,
+          );
+          if (!entry) throw notFound();
+          const namespace = current().registry;
+          if (!namespace) throw new Error("Registry unavailable");
+          // Re-read the live definition, bypassing the list cache, so a change
+          // made since the last sync can't run under the old approval.
+          return await downstream(
+            async (remote) => {
+              const live = (await remote.list()).find(
+                (tool) => tool.name === entry.tool.name,
+              );
+              if (
+                !live ||
+                (await registry.core.fingerprint(publicTool(live))) !==
+                  entry.fingerprint
+              ) {
+                await registryRequest(
+                  namespace,
+                  dependencies.scope.workspaceId,
+                  `/servers/${encodeURIComponent(entry.server.id)}/sync`,
+                  "POST",
+                );
+                throw notFound();
+              }
+              return remote.call(
+                entry.tool.name,
+                request.params.arguments ?? {},
+              );
+            },
+            { server: entry.server, fresh: true },
+          );
+        }
         return await downstream(async (remote, registered) => {
           const entry = (await visible(remote, registered)).find(
             ({ exposed }) => exposed === request.params.name,
@@ -245,15 +370,62 @@ export function createGateway(dependencies: GatewayDependencies) {
           "WWW-Authenticate": 'Bearer realm="toolyard"',
         })
       : limited(context);
+  /** Per-client buckets shared by /mcp and /admin; undefined means refuse. */
+  function clientKey(context: GatewayContext): string | undefined {
+    const client = clientBucket(context.req.header("CF-Connecting-IP"));
+    return client && `${dependencies.scope.workspaceId}:${client}`;
+  }
+  app.all("/admin/*", async (context) => {
+    context.header("Cache-Control", "no-store");
+    const bucket = clientKey(context);
+    if (!bucket)
+      return context.json({ error: "client_address_unavailable" }, 503);
+    if (!(await context.env.CLIENT_LIMITER.limit({ key: bucket })).success)
+      return limited(context);
+    const origin = context.req.header("Origin");
+    if (origin && origin !== new URL(context.req.url).origin)
+      return context.json({ error: "forbidden" }, 403);
+    if (!registry || !context.env.REGISTRY)
+      return context.json({ error: "registry_unavailable" }, 503);
+    const scope = await dependencies.authenticateAdmin?.(
+      context.req.raw,
+      context.env,
+    );
+    // Failed admin authentication spends the same strict budget as /mcp.
+    if (!scope || scope.workspaceId !== dependencies.scope.workspaceId)
+      return (await context.env.AUTH_LIMITER.limit({ key: bucket })).success
+        ? context.json({ error: "unauthorized" }, 401)
+        : limited(context);
+    // Verify the issued scope brand before forwarding; never derive it from URL/body.
+    repositories(context.env.DB, scope);
+    let body: string | undefined;
+    try {
+      body =
+        context.req.method === "GET"
+          ? undefined
+          : await boundedBody(context.req.raw, MAX_ARGUMENT_BYTES);
+    } catch {
+      return context.json({ error: "body_too_large" }, 413);
+    }
+    if (body && new TextEncoder().encode(body).length > MAX_ARGUMENT_BYTES)
+      return context.json({ error: "body_too_large" }, 413);
+    const path = new URL(context.req.url).pathname.slice("/admin".length);
+    return registryRequest(
+      context.env.REGISTRY,
+      scope.workspaceId,
+      path,
+      context.req.method,
+      body,
+    );
+  });
   app.all("/mcp", async (context) => {
     context.header("Cache-Control", "no-store");
     // Cloudflare always sets CF-Connecting-IP; self-hosted proxies must overwrite it.
     // Its absence is a deployment fault, so refuse rather than share an "unknown"
     // bucket that one noisy client could exhaust for everybody else.
-    const client = clientBucket(context.req.header("CF-Connecting-IP"));
-    if (!client)
+    const bucket = clientKey(context);
+    if (!bucket)
       return context.json({ error: "client_address_unavailable" }, 503);
-    const bucket = `${dependencies.scope.workspaceId}:${client}`;
     // Throttle BEFORE D1, including unknown but syntactically valid keys. Never key by
     // attacker-controlled bearer: rotating unknown keys must not bypass this budget.
     if (!(await context.env.CLIENT_LIMITER.limit({ key: bucket })).success)
@@ -272,6 +444,13 @@ export function createGateway(dependencies: GatewayDependencies) {
     )
       return limited(context);
     // TODO(#3): OAuth authentication joins here, independently of the admin session.
+    let rpc:
+      | {
+          method?: unknown;
+          id?: unknown;
+          params?: { notifications?: { toolsListChanged?: unknown } };
+        }
+      | undefined;
     if (context.req.method === "POST") {
       const reader = context.req.raw.clone().body?.getReader();
       const chunks: Uint8Array[] = [];
@@ -299,12 +478,45 @@ export function createGateway(dependencies: GatewayDependencies) {
         const parsed: unknown = JSON.parse(body);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
           return context.json({ error: "invalid_request" }, 400);
+        rpc = parsed;
       } catch {
         return context.json({ error: "invalid_json" }, 400);
       }
     }
+    if (registry && !context.env.REGISTRY)
+      return context.json({ error: "registry_unavailable" }, 503);
+    if (
+      registry &&
+      context.env.REGISTRY &&
+      (context.req.method === "GET" || rpc?.method === "subscriptions/listen")
+    ) {
+      const origin = context.req.header("Origin");
+      if (origin && origin !== new URL(context.req.url).origin)
+        return context.json({ error: "forbidden" }, 403);
+      if (
+        rpc &&
+        (rpc.params?.notifications?.toolsListChanged !== true ||
+          (typeof rpc.id !== "string" && typeof rpc.id !== "number"))
+      )
+        return context.json({ error: "invalid_subscription" }, 400);
+      return registryRequest(
+        context.env.REGISTRY,
+        dependencies.scope.workspaceId,
+        "/listen",
+        "POST",
+        JSON.stringify({
+          agent: agent.id,
+          ...(rpc ? { subscription: rpc.id } : {}),
+        }),
+      );
+    }
     const response = await state.run(
-      { agentId: agent.id, repo, request: context.req.raw },
+      {
+        agentId: agent.id,
+        repo,
+        request: context.req.raw,
+        registry: context.env.REGISTRY,
+      },
       () => handler(context.req.raw, context.env, context.executionCtx),
     );
     const headers = new Headers(response.headers);
