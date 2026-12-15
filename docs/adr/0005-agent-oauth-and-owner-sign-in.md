@@ -27,14 +27,14 @@ which can serve a deleted record for up to a minute elsewhere. Revoking an agent
 takes effect on the next request whatever KV says; its KV grants are then cleaned up.
 Revoking a single grant, or a token at the client's request, can lag by that minute.
 
-| Rule            | Value                                                                                                                              |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Audience        | `https://<gateway>/mcp` only, checked by the library and again by the gateway                                                      |
-| PKCE            | S256 for every client. The library allows confidential clients to omit it, so the gateway refuses                                  |
-| Access token    | 15 minutes                                                                                                                         |
-| Refresh token   | 30 days from consent, rotated on use. The previous one works until its successor is first used, so a lost response isn't a lockout |
-| Client identity | Metadata document first, then dynamic registration, which MCP deprecates but many clients still need                               |
-| Stored in KV    | Hashes of tokens and codes; grant contents encrypted under the token                                                               |
+| Rule            | Value                                                                                                                             |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Audience        | `https://<gateway>/mcp` only, checked by the library and again by the gateway                                                     |
+| PKCE            | S256 for every client. The library allows confidential clients to omit it, so the gateway refuses                                 |
+| Access token    | 15 minutes                                                                                                                        |
+| Refresh token   | 7 days from consent, rotated on use. The previous one works until its successor is first used, so a lost response isn't a lockout |
+| Client identity | Metadata document first, then dynamic registration, which MCP deprecates but many clients still need                              |
+| Stored in KV    | Hashes of tokens and codes; grant contents encrypted under the token                                                              |
 
 **The owner holds one random token**, `tyo_` plus 256 bits. The Worker is configured
 with its SHA-256. A fast hash is safe only because the token is random, so anything
@@ -58,7 +58,15 @@ agent names.
   carries no credentials and only a signed-in owner can trigger it at `/authorize`; a
   token request can only refetch the document of the client it names.
 - Registration is open, as clients need it to be. It spends the strict per-address
-  budget, and unused registrations expire after 30 days.
+  budget, and unused registrations expire after 7 days.
 - Rotating an agent's API key doesn't disconnect its OAuth clients. Revoking the agent
   disconnects everything.
 - Losing the owner token means setting a new hash. Nothing can recover the old one.
+
+Refresh-token reuse does not revoke the grant. The provider's callback receives
+neither the presented token nor a rotation generation; its public API has no strict
+reuse option. Wrapping its private KV records would still lack atomicity across
+locations. We accept the documented grace window with a seven-day absolute refresh
+TTL, reducing the maximum exposure by over fourfold, rather than claim reliable
+reuse revocation. Owners must consent again after expiry. The rotation regression
+test explicitly pins successful grace replay and later rejection.

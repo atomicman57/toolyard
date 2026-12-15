@@ -4,11 +4,15 @@
   "compatibility_date": "2026-12-01",
   // AsyncLocalStorage is the only Node API the bundle imports (Agents request
   // context). nodejs_als exposes just that, not the whole nodejs_compat surface.
-  "compatibility_flags": ["nodejs_als"],
+  "compatibility_flags": ["nodejs_als", "global_fetch_strictly_public"],
   // No public *.workers.dev route and no per-version preview URLs: the gateway is
   // reachable only through routes the deployment owner configures explicitly.
   "workers_dev": false,
   "preview_urls": false,
+  // Private deployment replaces the placeholder namespace ID.
+  "kv_namespaces": [
+    { "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }
+  ],
   "d1_databases": [
     {
       "binding": "DB",
