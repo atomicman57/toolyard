@@ -229,7 +229,7 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@24.10.1)(@vitest/coverage-v8@5.1.2)(vite@8.4.2(@types/node@24.10.1)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))
       wrangler:
-        specifier: ^4.173.1
+        specifier: 4.173.1
         version: 4.173.1(@types/node@24.10.1)(vitest@5.1.2)
 
   apps/dashboard:

@@ -3,6 +3,7 @@ import {
   RegistryCoordinator,
   type RegistryRuntime,
 } from "../../apps/gateway/src/registry";
+import { syntheticEgress } from "./egress";
 import { fingerprint } from "./registry-core";
 export class TestRegistryCoordinator extends RegistryCoordinator {
   protected override runtime(): RegistryRuntime {
@@ -22,10 +23,7 @@ export class TestRegistryCoordinator extends RegistryCoordinator {
             ["encrypt", "decrypt"],
           ),
       },
-      egress: {
-        resolve: async () => ["93.184.216.34"],
-        fetch: (request) => env.DOWNSTREAM.fetch(request),
-      },
+      egress: syntheticEgress(env.DOWNSTREAM),
     };
   }
 }

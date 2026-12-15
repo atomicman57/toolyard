@@ -39,6 +39,12 @@ interface Scenario {
   ) => void | Promise<void>;
 }
 
+/** What fetch() itself rejects with on abort: a DOMException (or an Error) named
+ * AbortError, or TimeoutError when AbortSignal.timeout() fired.
+ */
+const abortShaped = (error: unknown): boolean =>
+  error instanceof Error &&
+  (error.name === "AbortError" || error.name === "TimeoutError");
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const unbracket = (hostname: string) => hostname.replace(/^\[|\]$/g, "");
@@ -263,7 +269,8 @@ const scenarios: readonly Scenario[] = [
  * - the HTTP/1.1 request carries the URL's path and Host, and the response
  *   status and body reach the caller unchanged; redirects are not followed;
  * - POST bodies and Authorization survive, framing is decoded, malformed headers
- *   and bodies above 1 MiB are rejected, and abort interrupts every I/O phase;
+ *   and bodies above 1 MiB are rejected for that reason, and abort interrupts
+ *   every I/O phase with an AbortError or TimeoutError;
  * - global fetch is forbidden, even as a second, swallowed request.
  * Run harness invocations sequentially: the global fetch tripwire is process-wide.
  */
@@ -351,6 +358,12 @@ export async function checkPinnedEgress(
         if (error instanceof PinnedEgressViolation) throw error;
         rejected = true;
         if (!scenario.rejects) fail(`fetch failed: ${String(error)}`);
+        // Callers tell a cancellation from a bad peer by the error, and a framing
+        // rejection that is really the abort deadline firing is a hidden hang.
+        if (scenario.stall && !abortShaped(error))
+          fail(`abort must reject with an AbortError, got ${String(error)}`);
+        if (!scenario.stall && (request.signal.aborted || abortShaped(error)))
+          fail("rejected only because the request was aborted");
       }
       if (usedGlobalFetch) fail("adapter called global fetch");
     } finally {

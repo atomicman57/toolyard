@@ -16,52 +16,52 @@ boundary and reads streaming notifications without buffering SSE. All upstream
 traffic goes through a local service binding; no public DNS lookup or network
 dial occurs. Disposal closes SDK clients, subscriptions, workers and local storage.
 
-## Walkthrough
+Admin requests in this suite authenticate with a **test header**
+(`x-test-admin: approved`), accepted only by the fixture Worker's injected admin
+verifier. It is not an admin login and no production code reads it; the suite
+therefore proves what the admin routes do, not how an owner signs in.
 
-1. Apply every checked-in migration to fresh local D1; provision synthetic
-   workspaces. Register an HTTPS upstream through the admin HTTP route and seal
-   its synthetic bearer into the vault. There is no public secret-ingestion API;
-   local provisioning uses the scoped repository and encryption API.
-2. Sync and approve its tools. Create an agent key and an echo-only profile via
-   admin routes, then assign the profile. The official client initializes,
-   lists only the permitted tool, calls it and receives the echoed result.
-   A hidden tool call is rejected. Responses (including streamed chunks) and
-   captured worker logs are checked for bearer leakage; a probe verifies that
-   log capture is active. The stored envelope is checked for encryption.
-3. Subscribe using the SDK. Wait until the upstream watch is connected, mutate
-   the upstream tool and emit `list_changed`. Poll D1 for the new observation,
-   require a notification at the connected SDK client, and verify quarantine
-   removes the tool until the new fingerprint is approved.
-4. Rotate the agent key, reject the old key and initialize another SDK client
-   with the replacement. Revoke it and reject both keys. Verify 429 and
-   `Retry-After` with a real local workerd rate-limit binding (two requests
-   allowed, third rejected), and exhausted client/agent budgets, plus 503 when each required
-   limiter binding is missing or throws. Limiter fault injection is test-only;
-   the native local counter is also exercised, without claiming to test
-   Cloudflare's distributed counter implementation.
-5. Verify the production entry remains 503 with `no-store`. Exercise private-IP
-   URL admission, private DNS resolution and a redirect to a private address
-   through the real egress guard, requiring no second dial.
+## What each group covers
+
+Each test issues its own agent and profile, so any one can run alone
+(`pnpm test:e2e -t "rotates a key"`). Setup applies every checked-in migration to
+a fresh local D1, registers an HTTPS upstream through the admin route, seals its
+synthetic bearer with the vault, then syncs and approves its tools. There is no
+public secret-ingestion API. After every test, all responses (including streamed
+chunks) and captured worker logs are checked for the upstream bearer; a log probe
+proves that capture is active.
+
+- **Tools:** the stored credential is encrypted. An SDK client lists and calls only
+  the tools in its profile, a hidden tool answers `Tool not found`, and an agent
+  without a profile sees nothing.
+- **Definition changes:** an upstream `list_changed` reaches the connected SDK
+  client, the changed tool is quarantined, and approving the new fingerprint
+  restores it.
+- **Agent keys:** rotation stops the old key at once; revocation applies to the
+  next request.
+- **Rate limits:** a real local workerd binding allows two requests and rejects
+  the third. Exhausted client and agent budgets answer 429 with `Retry-After`.
+  A missing or throwing limiter answers 503. Fault injection is test-only, and the
+  local counter says nothing about Cloudflare's distributed one.
+- **Egress:** the upstream's name is rebound to a private address, and separately
+  its stored URL is replaced with a private and a metadata IP. Both calls fail with
+  `Downstream unavailable`, and the mock upstream's request counter doesn't move.
+  A redirect to a private address is refused before a second dial.
+- **Production entry:** still 503 with `no-store`.
 
 The naming/fingerprint and exact-match policy fixtures are explicitly test-only.
 The owner's canonical core and socket adapter are still tracked separately;
 this suite verifies the gateway composition and persisted profile plumbing, not
 production readiness or real TLS pinning. Production never imports these fixtures.
-`tests/production-entry.test.ts` also pins Wrangler's `main` to `src/index.ts`.
-CI validates that entry with `wrangler deploy --dry-run`, which only bundles it.
+`tests/production-entry.test.ts` runs the real `wrangler deploy --dry-run`, which
+only bundles, checks the bindings it prints and then serves that exact bundle in
+workerd to confirm that it refuses every request.
 
 ## Expected output
 
-Timings vary; successful runs include these milestones followed by two passing
-Vitest tests:
-
 ```text
-PASS workspace + encrypted secret + profile + SDK initialize/list/call
-PASS upstream list_changed -> registry sync -> SDK notification + quarantine/approval
-PASS key rotation/revocation + 429 + unavailable limiters 503 + production 503
-PASS private IP/resolution + redirect-to-private denied
 Test Files  1 passed (1)
-     Tests  2 passed (2)
+     Tests  15 passed (15)
 ```
 
 CI runs this command in a dedicated `e2e` job. Ordinary `pnpm test` runs the
@@ -73,8 +73,10 @@ remaining unit/integration suite separately.
 It observes pinned IPv4/IPv6 connections, TLS server names, fallback, redirects,
 POST bodies and Authorization, encoded CRLF in request targets, malformed
 response headers, chunk decoding, the 1 MiB body cap and cancellation while
-connecting, handshaking or reading. Negative adapters prove that an extra global
-`fetch`, ignored cancellation or an unenforced cap fails the harness. The
+connecting, handshaking or reading. Cancellation must surface as an `AbortError`
+or `TimeoutError`, and a malformed or oversized response must be rejected for that
+reason rather than by the deadline. Negative adapters prove that an extra global
+`fetch`, ignored or disguised cancellation, or an unenforced cap fails the harness. The
 reference HTTP parser is a test double, never a deployment adapter. The harness
 intercepts global `fetch` process-wide, so run its invocations sequentially.
 Trailing-dot hosts are refused by the shared URL module at storage and egress.

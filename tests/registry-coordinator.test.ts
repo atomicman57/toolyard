@@ -300,6 +300,28 @@ describe("registry fan-out streams", () => {
     await fastReader.cancel();
     await draining;
   });
+  it("discards a disconnected consumer's undelivered frames and frees its slot", async () => {
+    const target = coordinator({ delay: 1 });
+    const disconnect = new AbortController();
+    const open = () =>
+      target.fetch(
+        new Request("https://registry/listen", {
+          method: "POST",
+          body: JSON.stringify({ agent: "agent-6" }),
+          signal: disconnect.signal,
+        }),
+      );
+    const streams = await Promise.all(Array.from({ length: 4 }, open));
+    expect((await listen(target, "agent-6")).status).toBe(429);
+    disconnect.abort();
+    // The connected frame was queued but never read; it must not be delivered.
+    await expect(streams[0]?.body?.getReader().read()).rejects.toThrow(
+      "stream_disconnected",
+    );
+    const next = await listen(target, "agent-6");
+    expect(next.status).toBe(200);
+    await next.body?.cancel();
+  });
   it("closes a revoked agent's stream before the next notification", async () => {
     const target = coordinator({ delay: 1 });
     await agent("revoked-later");
@@ -311,6 +333,68 @@ describe("registry fan-out streams", () => {
     const seen = await frames(stream, 200);
     expect(seen.some((frame) => frame.includes("list_changed"))).toBe(false);
     expect(seen.at(-1)).toBe("<closed>");
+  });
+});
+
+describe("revoked agent cleanup", () => {
+  const day = 24 * 60 * 60 * 1000;
+  const revokedAt = (id: string, at: number) =>
+    db
+      .prepare("UPDATE agents SET revoked_at = ? WHERE id = ?")
+      .bind(at, id)
+      .run();
+  const eventCount = async (id: string) =>
+    (
+      await db
+        .prepare(
+          "SELECT count(*) AS count FROM agent_key_events WHERE agent_id = ?",
+        )
+        .bind(id)
+        .first<{ count: number }>()
+    )?.count;
+  it("closes streams left open and purges only agents past retention", async () => {
+    const repo = repositories(db, workspaceScope(workspace));
+    const target = coordinator();
+    for (const id of ["purge-old", "purge-recent", "purge-active"])
+      await agent(id);
+    const [old, active] = await Promise.all([
+      listen(target, "purge-old"),
+      listen(target, "purge-active"),
+    ]);
+    // Revoked behind the coordinator's back, so no disconnect was sent.
+    await revokedAt("purge-old", Date.now() - 31 * day);
+    await revokedAt("purge-recent", Date.now() - 29 * day);
+    expect((await call(target, "/health")).status).toBe(200);
+    expect((await frames(old)).at(-1)).toBe("<closed>");
+    expect(await frames(active, 50)).not.toContain("<closed>");
+    expect(await repo.agents.get("purge-old")).toBeUndefined();
+    expect(await eventCount("purge-old")).toBe(0);
+    expect(await repo.agents.get("purge-recent")).toBeDefined();
+    expect(await eventCount("purge-recent")).toBe(1);
+    expect(await repo.agents.get("purge-active")).toBeDefined();
+    await active.body?.cancel();
+  });
+  it("logs a failed cleanup and still probes servers", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    let probes = 0;
+    const target = coordinator({
+      db: interposedDb({ fails: () => /delete from "agents"/i }),
+      upstream: () => {
+        probes++;
+        return new Response(null, { status: 500 });
+      },
+    });
+    await credential("fake");
+    try {
+      expect((await call(target, "/health")).status).toBe(200);
+      expect(logged).toHaveBeenCalledWith(
+        expect.stringContaining("registry.agents.cleanup_failed"),
+      );
+      expect(probes).toBeGreaterThan(0);
+    } finally {
+      logged.mockRestore();
+      await db.prepare("DELETE FROM server_health").run();
+    }
   });
 });
 
@@ -427,7 +511,7 @@ describe("upstream change coalescing", () => {
     await credential("watched");
     let lists = 0;
     const target = coordinator({
-      resyncInterval: 400,
+      resyncInterval: 1500,
       upstream: async (request) => {
         if (request.method === "POST") {
           const body = (await request.clone().json()) as { method?: string };
@@ -467,7 +551,8 @@ describe("upstream change coalescing", () => {
           { timeout: 5000 },
         )
         .toBe(true);
-      await sleep(1000);
+      // Outlast the window, so an extra trailing sync would be counted.
+      await sleep(2000);
       expect(lists - baseline).toBeGreaterThanOrEqual(1);
       expect(lists - baseline).toBeLessThanOrEqual(2);
       // A change after the window is not swallowed.

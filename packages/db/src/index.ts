@@ -13,6 +13,7 @@ import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import {
   agentKeyEvents,
+  agentProfiles,
   agents,
   secrets,
   serverHealth,
@@ -106,6 +107,13 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
   }
   /** Key lifecycle change on an active agent plus its audit event, in one batch.
    * The update itself is the active check; the event follows only if it landed.
+   *
+   * Statement order is load-bearing. SQLite's changes() reports the rows touched
+   * by the most recently completed INSERT, UPDATE or DELETE on the connection, and
+   * a D1 batch runs its statements in order on one connection inside one
+   * transaction. The event insert must therefore stay directly after the guarded
+   * update: any write placed between them would be what changes() counts, and the
+   * audit trail would gain phantom events or lose real ones without an error.
    */
   function changeKey(
     id: string,
@@ -144,6 +152,17 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
               ),
             ),
         ),
+        // Runs after the event so changes() above still refers to the update. A
+        // revoked agent can never be granted profiles again, so its grants go now.
+        db
+          .delete(agentProfiles)
+          .where(
+            and(
+              eq(agentProfiles.workspaceId, workspaceId),
+              eq(agentProfiles.agentId, id),
+              sql`exists (select 1 from ${agents} where ${agents.workspaceId} = ${workspaceId} and ${agents.id} = ${id} and ${agents.revokedAt} is not null)`,
+            ),
+          ),
       ]);
       return changed.length === 1;
     });
@@ -195,6 +214,26 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
         key: { keyHash: string; keyPrefix: string },
         now: number,
       ): Promise<boolean> => changeKey(id, now, "rotated", key),
+      /** Deletes up to `limit` agents revoked at or before `cutoff`, oldest first,
+       * with their key events and memberships (composite foreign keys cascade).
+       * Active agents are never eligible. Returns how many were removed, so a
+       * caller can tell whether another batch is waiting.
+       */
+      purgeRevoked: (cutoff: number, limit: number): Promise<number> =>
+        write(
+          async () =>
+            (
+              await db
+                .delete(agents)
+                .where(
+                  and(
+                    eq(agents.workspaceId, workspaceId),
+                    sql`${agents.id} in (select ${agents.id} from ${agents} where ${agents.workspaceId} = ${workspaceId} and ${agents.revokedAt} is not null and ${agents.revokedAt} <= ${cutoff} order by ${agents.revokedAt}, ${agents.id} limit ${limit})`,
+                  ),
+                )
+                .returning({ id: agents.id })
+            ).length,
+        ),
       /** Key lifecycle events for one agent, oldest first. */
       events: (id: string) =>
         read(() =>

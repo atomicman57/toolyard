@@ -23,6 +23,8 @@ interface Options {
   readonly globalFetch?: boolean;
   readonly noCap?: boolean;
   readonly noAbort?: boolean;
+  readonly opaqueAbort?: boolean;
+  readonly hangOnMalformed?: boolean;
 }
 function referenceAdapter(options: Options = {}) {
   return (connect: EgressConnect): PinnedEgress => {
@@ -33,13 +35,12 @@ function referenceAdapter(options: Options = {}) {
     ): Promise<Response | undefined> {
       const abort = new Promise<never>((_resolve, reject) => {
         if (options.noAbort) return;
-        if (request.signal.aborted) reject(new Error("aborted"));
-        else
-          request.signal.addEventListener(
-            "abort",
-            () => reject(new Error("aborted")),
-            { once: true },
+        const aborted = () =>
+          reject(
+            options.opaqueAbort ? new Error("aborted") : request.signal.reason,
           );
+        if (request.signal.aborted) aborted();
+        else request.signal.addEventListener("abort", aborted, { once: true });
       });
       const wait = <T>(promise: Promise<T>): Promise<T> =>
         Promise.race([promise, abort]);
@@ -58,8 +59,8 @@ function referenceAdapter(options: Options = {}) {
       try {
         try {
           await wait(plain.opened);
-        } catch {
-          if (request.signal.aborted) throw new Error("aborted");
+        } catch (error) {
+          if (request.signal.aborted) throw error;
           return undefined;
         }
         if (options.beforeTls) {
@@ -98,17 +99,24 @@ function referenceAdapter(options: Options = {}) {
         const head = raw.slice(0, boundary);
         let payload = raw.slice(boundary + 4);
         const [status = "", ...lines] = head.split("\r\n");
+        let malformed = false;
         const responseHeaders = new Headers(
           lines.map((line) => {
             const index = line.indexOf(":");
             if (
               index < 1 ||
               !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(line.slice(0, index))
-            )
-              throw new Error("invalid response header");
+            ) {
+              malformed = true;
+              return ["x-malformed", "1"];
+            }
             return [line.slice(0, index), line.slice(index + 1).trim()];
           }),
         );
+        if (malformed) {
+          if (options.hangOnMalformed) await wait(new Promise(() => {}));
+          throw new Error("invalid response header");
+        }
         if (responseHeaders.get("Transfer-Encoding") === "chunked") {
           let decoded = "";
           for (;;) {
@@ -213,6 +221,16 @@ describe("PinnedEgress conformance harness", () => {
       "ignoring abort",
       { noAbort: true },
       /connect abort timeout: adapter ignored abort deadline/,
+    ],
+    [
+      "hiding an abort behind a generic error",
+      { opaqueAbort: true },
+      /connect abort timeout: abort must reject with an AbortError/,
+    ],
+    [
+      "hanging on a malformed response until the caller aborts",
+      { hangOnMalformed: true },
+      /malformed response header injection: rejected only because the request was aborted/,
     ],
   ])("rejects an adapter %s", async (_name, options, message) => {
     const result = checkPinnedEgress(referenceAdapter(options));

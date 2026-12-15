@@ -35,6 +35,14 @@ as the key change; events never contain hashes or full keys. Revocation is check
 including GET and subscription setup; it also closes the agent's open fan-out
 streams. Existing in-flight downstream calls are not canceled retroactively.
 
+Revocation also deletes the agent's profile memberships in the same batch. The
+agent row and its key audit trail stay readable for 30 days; after that, each
+maintenance run (every five minutes) deletes up to 100 expired revoked agents and
+their events, oldest first. The same run closes any change stream a revoked agent
+still holds, for example after an interrupted revocation. A cleanup failure is
+logged as `registry.agents.cleanup_failed` and retried on the next run. Export the
+trail before 30 days if you need to keep it longer.
+
 New agents have no profiles and therefore no grants. Membership replacement is a
 single D1 batch and rejects foreign, missing, duplicate or revoked associations.
 Composite foreign keys bind profiles, rules and agents to the same workspace.
