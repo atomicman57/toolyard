@@ -73,7 +73,9 @@ export function registryRepositories(db: D1Database, workspace: string) {
       for (const tool of tools) {
         commands.push(
           statement(
-            "INSERT INTO tool_versions (workspace_id,server_id,name,fingerprint,definition,observed_at) VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+            // Re-observing a known fingerprint (for example a revert) makes it the
+            // newest entry again, so the prune below keeps it.
+            "INSERT INTO tool_versions (workspace_id,server_id,name,fingerprint,definition,observed_at) VALUES (?,?,?,?,?,?) ON CONFLICT(workspace_id,server_id,name,fingerprint) DO UPDATE SET observed_at = excluded.observed_at",
             workspace,
             serverId,
             tool.name,

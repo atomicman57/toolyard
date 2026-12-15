@@ -476,6 +476,40 @@ it("keeps a bounded definition history per tool", async () => {
   expect(versions).toHaveLength(TOOL_VERSION_HISTORY);
   expect(versions[0]?.observedAt).toBe(TOOL_VERSION_HISTORY + 3);
 });
+it("keeps a reverted definition as the newest version instead of pruning it", async () => {
+  await a.servers.create(server("revert"));
+  const observe = (fingerprint: string, at: number) =>
+    a.catalog.sync(
+      "revert",
+      [
+        {
+          name: "echo",
+          fingerprint: fingerprint.padStart(64, "0"),
+          definition: JSON.stringify({
+            name: "echo",
+            description: fingerprint,
+          }),
+        },
+      ],
+      at,
+    );
+  // The original definition, then a full history of others, then a revert.
+  await observe("a", 0);
+  for (let i = 1; i < TOOL_VERSION_HISTORY; i++) await observe(`b${i}`, i);
+  await observe("a", TOOL_VERSION_HISTORY);
+  await observe("c", TOOL_VERSION_HISTORY + 1);
+  const versions = await a.catalog.versions("revert", "echo");
+  expect(versions).toHaveLength(TOOL_VERSION_HISTORY);
+  expect(versions[1]).toEqual({
+    fingerprint: "a".padStart(64, "0"),
+    observedAt: TOOL_VERSION_HISTORY,
+  });
+  // The oldest other definition went instead.
+  expect(versions.map((v) => v.fingerprint)).not.toContain(
+    "b1".padStart(64, "0"),
+  );
+  await a.servers.remove("revert");
+});
 it("enforces catalog quotas per server and per workspace", async () => {
   const tool = (name: string, bytes = 0) => ({
     name,
@@ -538,6 +572,26 @@ it("reports active agents in one read, excluding revoked and foreign ones", asyn
     await a.agents.active(["active-1", "revoked-1", "foreign-1", "active-1"]),
   ).toEqual(new Set(["active-1"]));
   expect(await a.agents.active([])).toEqual(new Set());
+});
+it("checks more agents than D1's 100 bound parameters in one read", async () => {
+  // 128 listeners is the per-workspace stream cap; one parameter per id would
+  // exceed D1's limit and fail the whole read.
+  const ids = Array.from({ length: 150 }, (_, i) => `wide-${i}`);
+  for (const id of ids)
+    await a.agents.create({
+      id,
+      name: "Synthetic",
+      keyHash: Buffer.from(id).toString("hex").padEnd(64, "0"),
+      keyPrefix: "ty_test_abcd",
+      createdAt: 1,
+    });
+  await db
+    .prepare("UPDATE agents SET revoked_at = 1 WHERE id = 'wide-7'")
+    .run();
+  const active = await a.agents.active([...ids, "missing", "foreign-1"]);
+  expect(active.size).toBe(149);
+  expect(active.has("wide-7")).toBe(false);
+  expect(active.has("wide-149")).toBe(true);
 });
 
 describe("migration 0003 on a populated database", () => {

@@ -4,7 +4,7 @@ export type { CatalogDefinition, CatalogRow, ServerHealth } from "./registry";
 export { TOOL_VERSION_HISTORY } from "./registry";
 
 import type { D1Database } from "@cloudflare/workers-types";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import {
   agents,
@@ -109,7 +109,10 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
             .where(and(eq(agents.workspaceId, workspaceId), eq(agents.id, id)))
             .get(),
         ),
-      /** Agents that exist and are not revoked, among `ids`, in one read. */
+      /** Agents that exist and are not revoked, among `ids`, in one read. The ids
+       * travel as a single JSON parameter: D1 caps a statement at 100 bound
+       * parameters, and a workspace can hold more listeners than that.
+       */
       active: (ids: readonly string[]): Promise<Set<string>> =>
         read(async () =>
           ids.length
@@ -121,7 +124,7 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
                     .where(
                       and(
                         eq(agents.workspaceId, workspaceId),
-                        inArray(agents.id, [...new Set(ids)]),
+                        sql`${agents.id} in (select value from json_each(${JSON.stringify([...new Set(ids)])}))`,
                         isNull(agents.revokedAt),
                       ),
                     )
