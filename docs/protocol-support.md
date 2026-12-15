@@ -59,8 +59,10 @@ registry pinning, approvals, OAuth, audit and platform limits arrive separately.
 
 Agents 0.36.2 declares an exact `@modelcontextprotocol/server` 2.4.0 peer. All direct
 SDK packages are therefore pinned to 2.4.0, rather than the blueprint's proposed
-2.5; `pnpm peers check` must be clean. Application compilation stays TypeScript 7.
-`nodejs_compat` is required by the Agents AsyncLocalStorage wrapper. Redirects use
+2.5; `pnpm peers check` must be clean, and CI enforces it. Application compilation stays TypeScript 7.
+The Agents handler needs `AsyncLocalStorage`, which is the only Node API in the
+bundle, so the Worker enables the narrower `nodejs_als` flag instead of
+`nodejs_compat`. The integration suite runs the gateway with that flag. Redirects use
 manual mode and are rejected, avoiding both credential forwarding and dependence
 on the runtime's optional `fetch_redirect_error` flag.
 

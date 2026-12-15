@@ -15,6 +15,8 @@ let mf: Miniflare;
 let db: D1Database;
 const token = `ty_test_${"a".repeat(43)}`;
 const headers = {
+  // Cloudflare's edge always sets the client address.
+  "CF-Connecting-IP": "203.0.113.10",
   Authorization: `Bearer ${token}`,
   "Content-Type": "application/json",
   Accept: "application/json, text/event-stream",
@@ -69,6 +71,7 @@ const list = async (isolate = "a") => {
     isolate,
   );
   const text = await response.text();
+  if (response.status !== 200) throw new Error(`tools/list ${response.status}`);
   const json = text.startsWith("event:")
     ? JSON.parse(text.split("data: ")[1]?.split("\n")[0] ?? "{}")
     : JSON.parse(text);
@@ -97,7 +100,7 @@ beforeAll(async () => {
         config: {
           name: `isolate-${id}`,
           compatibilityDate: "2026-12-01",
-          compatibilityFlags: ["nodejs_compat"],
+          compatibilityFlags: ["nodejs_als"],
           manifest: gateway,
           env: { DB, REGISTRY, DOWNSTREAM },
         },
@@ -106,7 +109,7 @@ beforeAll(async () => {
         config: {
           name: "coordinator",
           compatibilityDate: "2026-12-01",
-          compatibilityFlags: ["nodejs_compat"],
+          compatibilityFlags: ["nodejs_als"],
           manifest: coordinator,
           exports: {
             TestRegistryCoordinator: {

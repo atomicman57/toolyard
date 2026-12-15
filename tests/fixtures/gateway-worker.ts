@@ -51,15 +51,20 @@ export default {
           fetch: (request) => env.DOWNSTREAM.fetch(request),
         },
       });
+    // `x-test-limited: CLIENT_LIMITER,AUTH_LIMITER` exhausts the named budgets.
+    const exhausted = new Set(
+      (request.headers.get("x-test-limited") ?? "").split(","),
+    );
+    const limiter = (name: string) => ({
+      limit: async () => ({ success: !exhausted.has(name) }),
+    });
     return application.fetch(
       request,
       {
         ...env,
-        AUTH_LIMITER: {
-          limit: async () => ({
-            success: request.headers.get("x-test-limited") !== "1",
-          }),
-        },
+        CLIENT_LIMITER: limiter("CLIENT_LIMITER"),
+        AUTH_LIMITER: limiter("AUTH_LIMITER"),
+        AGENT_LIMITER: limiter("AGENT_LIMITER"),
       },
       context,
     );

@@ -1,6 +1,6 @@
 import { guardedFetch, outboundUrl, type PinnedEgress } from "./egress";
 
-export type { PinnedEgress } from "./egress";
+export type { EgressConnect, EgressSocket, PinnedEgress } from "./egress";
 export { guardedFetch, outboundUrl } from "./egress";
 export const MAX_TOOLS = 256;
 export const MAX_ARGUMENT_BYTES = 64 * 1024;

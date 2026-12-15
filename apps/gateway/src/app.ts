@@ -24,17 +24,27 @@ import {
 } from "@toolyard/proxy";
 import { type Keyring, vault } from "@toolyard/vault";
 import { createMcpHandler } from "agents/mcp/server";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
+import ipaddr from "ipaddr.js";
 import { boundedBody } from "./body";
 import { registryRequest } from "./registry";
 
+export interface RateLimiter {
+  limit(input: { key: string }): Promise<{ success: boolean }>;
+}
+/** Budgets are configured in wrangler.jsonc; all three key by workspace. */
 export interface GatewayBindings {
   DB: D1Database;
   REGISTRY?: DurableObjectNamespace;
-  AUTH_LIMITER: {
-    limit(input: { key: string }): Promise<{ success: boolean }>;
-  };
+  /** Every request, before D1: bounds database reads per client network. */
+  CLIENT_LIMITER: RateLimiter;
+  /** Strict: charged only by missing, malformed or rejected credentials. */
+  AUTH_LIMITER: RateLimiter;
+  /** Looser: charged per authenticated agent, independent of client address. */
+  AGENT_LIMITER: RateLimiter;
 }
+/** Matches the `period` of every limiter in wrangler.jsonc. */
+export const RATE_LIMIT_PERIOD_SECONDS = 60;
 export interface GatewayDependencies {
   readonly scope: WorkspaceScope;
   readonly core: GatewayCore;
@@ -51,6 +61,32 @@ interface RequestState {
   readonly repo: ReturnType<typeof repositories>;
   readonly request: Request;
   readonly registry: DurableObjectNamespace | undefined;
+}
+/** Rate-limit bucket for the trusted Cloudflare client address. IPv6 clients
+ * control a whole /64, so they share one bucket; IPv4 (and IPv4-mapped IPv6)
+ * buckets by address. Returns undefined when the address is missing or invalid,
+ * so callers can refuse instead of pooling unattributable traffic together.
+ */
+export function clientBucket(value: string | undefined): string | undefined {
+  if (!value || !ipaddr.isValid(value)) return undefined;
+  const address = ipaddr.process(value);
+  if (address.kind() === "ipv4") return address.toString();
+  const network = address.toByteArray().slice(0, 8);
+  return `${ipaddr.fromByteArray([...network, 0, 0, 0, 0, 0, 0, 0, 0]).toString()}/64`;
+}
+type GatewayContext = Context<{ Bindings: GatewayBindings }>;
+/** The auth scheme is case-insensitive (RFC 9110 section 11.1), so `bearer` and
+ * `BEARER` are accepted. The key is not: its prefix and body are matched exactly
+ * and hashed byte for byte.
+ */
+export function apiKey(authorization: string | undefined): string | undefined {
+  const separator = authorization?.indexOf(" ") ?? -1;
+  if (!authorization || separator < 0) return undefined;
+  const key = authorization.slice(separator + 1);
+  return authorization.slice(0, separator).toLowerCase() === "bearer" &&
+    /^ty_(?:test|live)_[A-Za-z0-9_-]{43}$/.test(key)
+    ? key
+    : undefined;
 }
 export async function hashApiKey(key: string): Promise<string> {
   const bytes = new Uint8Array(
@@ -298,6 +334,16 @@ export function createGateway(dependencies: GatewayDependencies) {
       { status: 503, headers: { "Cache-Control": "no-store" } },
     ),
   );
+  const limited = (context: GatewayContext) =>
+    context.json({ error: "rate_limited" }, 429, {
+      "Retry-After": String(RATE_LIMIT_PERIOD_SECONDS),
+    });
+  const unauthorized = async (context: GatewayContext, bucket: string) =>
+    (await context.env.AUTH_LIMITER.limit({ key: bucket })).success
+      ? context.json({ error: "unauthorized" }, 401, {
+          "WWW-Authenticate": 'Bearer realm="toolyard"',
+        })
+      : limited(context);
   app.all("/admin/*", async (context) => {
     context.header("Cache-Control", "no-store");
     const origin = context.req.header("Origin");
@@ -337,26 +383,30 @@ export function createGateway(dependencies: GatewayDependencies) {
   });
   app.all("/mcp", async (context) => {
     context.header("Cache-Control", "no-store");
+    // Cloudflare always sets CF-Connecting-IP; self-hosted proxies must overwrite it.
+    // Its absence is a deployment fault, so refuse rather than share an "unknown"
+    // bucket that one noisy client could exhaust for everybody else.
+    const client = clientBucket(context.req.header("CF-Connecting-IP"));
+    if (!client)
+      return context.json({ error: "client_address_unavailable" }, 503);
+    const bucket = `${dependencies.scope.workspaceId}:${client}`;
     // Throttle BEFORE D1, including unknown but syntactically valid keys. Never key by
     // attacker-controlled bearer: rotating unknown keys must not bypass this budget.
-    const limited = await context.env.AUTH_LIMITER.limit({
-      key: `auth:${dependencies.scope.workspaceId}:${context.req.header("CF-Connecting-IP") ?? "unknown"}`,
-    });
-    if (!limited.success) return context.json({ error: "rate_limited" }, 429);
-    const authorization = context.req.header("Authorization");
-    const match = authorization?.match(
-      /^Bearer (ty_(?:test|live)_[A-Za-z0-9_-]{43})$/i,
-    );
-    if (!match?.[1])
-      return context.json({ error: "unauthorized" }, 401, {
-        "WWW-Authenticate": 'Bearer realm="toolyard"',
-      });
+    if (!(await context.env.CLIENT_LIMITER.limit({ key: bucket })).success)
+      return limited(context);
+    const key = apiKey(context.req.header("Authorization"));
+    if (!key) return unauthorized(context, bucket);
     const repo = repositories(context.env.DB, dependencies.scope);
-    const agent = await repo.agents.authenticate(await hashApiKey(match[1]));
-    if (!agent)
-      return context.json({ error: "unauthorized" }, 401, {
-        "WWW-Authenticate": 'Bearer realm="toolyard"',
-      });
+    const agent = await repo.agents.authenticate(await hashApiKey(key));
+    if (!agent) return unauthorized(context, bucket);
+    if (
+      !(
+        await context.env.AGENT_LIMITER.limit({
+          key: `${dependencies.scope.workspaceId}:${agent.id}`,
+        })
+      ).success
+    )
+      return limited(context);
     // TODO(#3): OAuth authentication joins here, independently of the admin session.
     let rpc:
       | {
