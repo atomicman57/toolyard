@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { type Envelope, type Keyring, VaultError, vault } from "./index";
+import {
+  type Envelope,
+  type Keyring,
+  VaultError,
+  vault,
+  workspaceMacKey,
+} from "./index";
 
 const context = {
   workspaceId: "workspace-a",
@@ -139,5 +145,40 @@ describe("envelope vault", () => {
     await expect(
       service.seal({ ...context, field: "" }, plaintext),
     ).rejects.toThrow(VaultError);
+  });
+});
+
+describe("workspace MAC keys", () => {
+  const mac = async (key: CryptoKey) =>
+    new Uint8Array(
+      await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("input")),
+    ).join(",");
+  it("are stable, and separate by workspace, purpose and KEK version", async () => {
+    const keys = await keyring();
+    const first = await workspaceMacKey(keys, "workspace-a", "arguments");
+    expect(first.extractable).toBe(false);
+    const macs = await Promise.all(
+      [
+        first,
+        await workspaceMacKey(keys, "workspace-b", "arguments"),
+        await workspaceMacKey(keys, "workspace-a", "other"),
+        await workspaceMacKey(
+          { ...keys, currentVersion: 2 },
+          "workspace-a",
+          "arguments",
+        ),
+      ].map(mac),
+    );
+    expect(new Set(macs).size).toBe(4);
+    expect(
+      await mac(await workspaceMacKey(keys, "workspace-a", "arguments")),
+    ).toBe(macs[0]);
+  });
+  it("fail closed without a usable KEK or label", async () => {
+    const keys = await keyring();
+    await expect(
+      workspaceMacKey({ ...keys, currentVersion: 3 }, "workspace-a", "x"),
+    ).rejects.toThrow(VaultError);
+    await expect(workspaceMacKey(keys, "", "x")).rejects.toThrow(VaultError);
   });
 });

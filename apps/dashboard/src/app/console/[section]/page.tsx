@@ -5,6 +5,14 @@ import { visibleText } from "../../../lib/display";
 import { admin } from "../../../lib/gateway";
 export const dynamic = "force-dynamic";
 type RecordRow = Record<string, unknown>;
+/** The gateway lists one status at a time, pending unless asked. */
+const APPROVAL_STATUSES = [
+  "pending",
+  "approved",
+  "denied",
+  "expired",
+  "consumed",
+];
 const str = (row: RecordRow, key: string) => String(row[key] ?? "");
 const Hidden = ({ name, value }: { name: string; value: string }) => (
   <input type="hidden" name={name} value={value} />
@@ -36,10 +44,11 @@ export default async function Section({
   searchParams,
 }: {
   params: Promise<{ section: string }>;
-  searchParams: Promise<{ after?: string }>;
+  searchParams: Promise<{ after?: string; status?: string }>;
 }) {
   const { section } = await params;
-  const { after } = await searchParams;
+  const { after, status: asked = "pending" } = await searchParams;
+  const status = APPROVAL_STATUSES.includes(asked) ? asked : "pending";
   if (
     ![
       "servers",
@@ -52,9 +61,14 @@ export default async function Section({
     ].includes(section)
   )
     notFound();
-  const data: unknown = await admin(
-    `/${section}${after ? `?after=${encodeURIComponent(after)}` : ""}`,
-  );
+  const query = (cursor?: string) => {
+    const values = new URLSearchParams({
+      ...(section === "approvals" ? { status } : {}),
+      ...(cursor ? { after: cursor } : {}),
+    }).toString();
+    return values && `?${values}`;
+  };
+  const data: unknown = await admin(`/${section}${query(after)}`);
   const rows = (
     Array.isArray(data)
       ? data
@@ -124,10 +138,26 @@ export default async function Section({
           </ChangeForm>
         </details>
       )}
+      {section === "approvals" && (
+        <p>
+          {APPROVAL_STATUSES.map((name, index) => (
+            <span key={name}>
+              {index > 0 && " · "}
+              <Link
+                href={`/console/approvals?status=${name}`}
+                {...(name === status ? { "aria-current": "page" } : {})}
+              >
+                {name}
+              </Link>
+            </span>
+          ))}
+        </p>
+      )}
       {rows.length === 0 && (
         <div className="empty">
-          Nothing here yet. Start with a server, review its tools, then assign
-          an agent profile.
+          {section === "approvals"
+            ? `No ${status} approvals.`
+            : "Nothing here yet. Start with a server, review its tools, then assign an agent profile."}
         </div>
       )}
       <div className="cards">
@@ -399,7 +429,7 @@ export default async function Section({
       {next != null && (
         <Link
           className="next"
-          href={`/console/${section}?after=${encodeURIComponent(String(next))}`}
+          href={`/console/${section}${query(String(next))}`}
         >
           Next page →
         </Link>

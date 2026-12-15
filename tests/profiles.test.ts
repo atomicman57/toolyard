@@ -252,7 +252,8 @@ describe("profiles and agent credentials", () => {
     if (!reader) throw new Error("missing stream");
     await reader.read();
     expect((await admin(`/agents/${peer.id}/revoke`)).status).toBe(200);
-    expect((await reader.read()).done).toBe(true);
+    // A change announced just before the revocation may still be in flight.
+    while (!(await reader.read()).done);
     expect((await rpc(peer.key, "tools/list", undefined, "b")).status).toBe(
       401,
     );
