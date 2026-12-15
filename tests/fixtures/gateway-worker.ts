@@ -14,6 +14,7 @@ import { OWNER_TOKEN_HASH } from "./owner";
 interface Bindings extends GatewayBindings {
   LIMITER_MODE?: string;
   AUDIT?: string;
+  APPROVAL_HOLD_MS?: string;
   PUBLIC_ORIGIN?: string;
   DOWNSTREAM: { fetch: typeof fetch };
 }
@@ -43,7 +44,9 @@ export default {
           "workspace-a",
         ),
         toolLimits: true,
-        ...(env.APPROVALS ? { approvals: { holdMs: 0 } } : {}),
+        ...(env.APPROVALS
+          ? { approvals: { holdMs: Number(env.APPROVAL_HOLD_MS ?? 0) } }
+          : {}),
         // Registry mode wherever the suite binds the coordinator.
         ...(env.REGISTRY ? { registry: { core } } : {}),
         ...(env.OAUTH_KV

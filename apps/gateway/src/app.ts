@@ -303,7 +303,7 @@ export function createGateway(dependencies: GatewayDependencies) {
         risk: toolRisk(tool.annotations),
         rules: current().rules,
       });
-      // TODO(#4): approval-required calls stay hidden until the owner approval path exists.
+      // Approval-required tools are visible only when approval handling exists.
       if (decision !== "allow") continue;
       const exposed = dependencies.core.exposedName(server.slug, tool.name);
       if (
@@ -422,22 +422,25 @@ export function createGateway(dependencies: GatewayDependencies) {
             // made since the last sync can't run under the old approval.
             return await downstream(
               async (remote) => {
-                const live = (await remote.list()).find(
-                  (tool) => tool.name === entry.tool.name,
-                );
-                if (
-                  !live ||
-                  (await registry.core.fingerprint(publicTool(live))) !==
-                    entry.fingerprint
-                ) {
-                  await registryRequest(
-                    namespace,
-                    dependencies.scope.workspaceId,
-                    `/servers/${encodeURIComponent(entry.server.id)}/sync`,
-                    "POST",
+                const verifyLive = async () => {
+                  const live = (await remote.list()).find(
+                    (tool) => tool.name === entry.tool.name,
                   );
-                  throw notFound();
-                }
+                  if (
+                    !live ||
+                    (await registry.core.fingerprint(publicTool(live))) !==
+                      entry.fingerprint
+                  ) {
+                    await registryRequest(
+                      namespace,
+                      dependencies.scope.workspaceId,
+                      `/servers/${encodeURIComponent(entry.server.id)}/sync`,
+                      "POST",
+                    );
+                    throw notFound();
+                  }
+                };
+                await verifyLive();
                 if (entry.decision === "approve") {
                   const approvals = current().approvals;
                   if (!approvals) throw new Error("Approval unavailable");
@@ -478,6 +481,7 @@ export function createGateway(dependencies: GatewayDependencies) {
                       item.fingerprint === entry.fingerprint,
                   );
                   if (!fresh) throw notFound();
+                  await verifyLive();
                 }
                 return remote.call(
                   entry.tool.name,

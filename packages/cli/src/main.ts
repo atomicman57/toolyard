@@ -6,7 +6,12 @@ import { type AuditRow, verifyAudit } from "@toolyard/telemetry";
 import { clientConfig, mcpEndpoint } from "./config.js";
 import { connectLocal, connectorConfig } from "./connector.js";
 import { stdioBridge } from "./stdio.js";
-import { readLocalConfig, readPrivate, writePrivate } from "./storage.js";
+import {
+  credentialStorage,
+  readLocalConfig,
+  readPrivate,
+  savedAgentKey,
+} from "./storage.js";
 
 const directory = join(homedir(), ".config", "toolyard");
 const authFile = join(directory, "owner.json");
@@ -21,6 +26,7 @@ const argument = (flag: string) => {
   const index = args.indexOf(flag);
   return index >= 0 ? args[index + 1] : undefined;
 };
+const storage = credentialStorage(argument("--credential-storage"));
 async function stdin() {
   let value = "";
   for await (const chunk of process.stdin) {
@@ -30,7 +36,7 @@ async function stdin() {
   return value.trim();
 }
 async function auth(): Promise<Auth> {
-  const value = (await readPrivate(authFile)) as Auth;
+  const value = (await storage.read("owner", authFile)) as Auth;
   mcpEndpoint(value.origin);
   if (!/^tyo_[A-Za-z0-9_-]{43}$/.test(value.token))
     throw new Error("Invalid saved credentials");
@@ -73,7 +79,7 @@ async function main() {
     });
     if (!response.ok) throw new Error("Owner sign-in refused");
     await response.body?.cancel();
-    await writePrivate(authFile, { origin, token });
+    await storage.write("owner", authFile, { origin, token });
     console.log("Owner credentials saved privately.");
     return;
   }
@@ -90,7 +96,11 @@ async function main() {
         "POST",
         args[0] === "issue" ? { name: args[1] ?? "Agent" } : {},
       )) as { id: string; key: string };
-      await writePrivate(agentFile, { key: result.key });
+      await storage.write("agent", agentFile, {
+        origin: (await auth()).origin,
+        id: result.id,
+        key: result.key,
+      });
       console.log(
         "Agent key saved privately; configure the agent's profiles before use.",
       );
@@ -144,7 +154,7 @@ async function main() {
       throw new Error("Invalid MCP endpoint");
     const key =
       process.env["TOOLYARD_AGENT_KEY"] ??
-      ((await readPrivate(agentFile)) as { key: string }).key;
+      savedAgentKey(await storage.read("agent", agentFile), endpoint.origin);
     if (!/^ty_(test|live)_[A-Za-z0-9_-]{43}$/.test(key))
       throw new Error("Missing agent key");
     await stdioBridge(url, key);

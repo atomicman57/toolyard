@@ -17,10 +17,14 @@ toolyard audit verify audit-rows.json WORKSPACE_ID
 Login verifies the owner credential before saving it. Agent issue/rotate saves the
 one-time key privately rather than printing it. Profiles still need to be assigned
 through the owner API or dashboard. Revocation takes effect on the next request.
-The private-file credential fallback uses an owner-only directory, mode 0600 files,
-atomic rename and symlink refusal. Native OS keychain integration is not implemented;
-protect the local account and use a password manager for backups. Do not commit
-credential files or feed tokens as command-line arguments.
+The default credential backend is the native OS store through `@napi-rs/keyring`
+(macOS Keychain, Windows Credential Manager, Linux Secret Service). Tests inject
+a fake backend and never touch a real credential store. If unavailable or locked,
+the command fails without downgrading. Explicitly pass `--credential-storage file`
+on each command to use the private-file fallback: owner-only directory, mode 0600,
+atomic rename and symlink refusal. Saved agent keys include their gateway origin;
+unbound legacy files require reissue/rotation. The stdio bridge refuses another
+origin and redirects. Do not commit credential files or pass secrets as arguments.
 
 `config` accepts cursor, claude-desktop, claude-code, codex, vscode and gemini. It
 prints a snippet to merge into the client's existing configuration, never overwrites

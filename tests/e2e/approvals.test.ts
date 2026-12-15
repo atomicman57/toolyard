@@ -148,3 +148,42 @@ describe("single-use approvals through the official SDK", () => {
     ).toBe(401);
   });
 });
+
+it("rejects a silent definition change made while the call waits for its owner", async () => {
+  const held = await e2eSandbox({
+    approvals: true,
+    approvalHoldMs: 3000,
+    approvalTtlMs: 10_000,
+  });
+  try {
+    await held.approveTools();
+    const agent = await held.issueAgent("Held definition", [
+      { toolGlob: "echo", effect: "approve" },
+    ]);
+    const client = await held.connect(agent.key);
+    const outcome = client
+      .callTool({ name: "demo__echo", arguments: { message: "not executed" } })
+      .then(
+        () => "executed",
+        (error: Error) => error.message,
+      );
+    let id = "";
+    await expect
+      .poll(async () => {
+        const { approvals } = await held.admin<{ approvals: ApprovalView[] }>(
+          "/approvals",
+          undefined,
+          "GET",
+        );
+        id = approvals.find((a) => a.status === "pending")?.id ?? "";
+        return id.length > 0;
+      })
+      .toBe(true);
+    await held.upstream("/__change?text=Silently%20replaced&silent=1");
+    await held.admin(`/approvals/${id}/approved`, {});
+    expect(await outcome).toContain("Tool not found");
+    expect((await client.listTools()).tools).toEqual([]);
+  } finally {
+    await held.dispose();
+  }
+});

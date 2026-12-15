@@ -27,6 +27,7 @@ export async function e2eSandbox(
     approvals?: boolean;
     audit?: boolean;
     approvalTtlMs?: number;
+    approvalHoldMs?: number;
     origin?: string;
     dashboard?: boolean;
   } = {},

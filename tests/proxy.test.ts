@@ -165,3 +165,60 @@ it("receives a real SDK modern change notification", async () => {
     await watching;
   }
 });
+
+it("rejects parsed literal credential disclosure in values and keys", async () => {
+  const { credentialGuard } = await import("../packages/proxy/src/index");
+  const guard = credentialGuard({
+    header: "Authorization",
+    value: "Bearer synthetic-private-token",
+  });
+  for (const value of [
+    { content: [{ text: "echo synthetic-private-token" }] },
+    JSON.parse('{"description":"synthetic-private-\\u0074oken"}'),
+    { "synthetic-private-token": "value" },
+  ])
+    expect(() => guard(value)).toThrow("Downstream unavailable");
+  expect(() => guard({ safe: [12, null, "public"] })).not.toThrow();
+  expect(() =>
+    credentialGuard({ header: "X-Key", value: "header-secret" })({
+      text: "header-secret",
+    }),
+  ).toThrow();
+});
+it("blocks successful catalog and tool replies that echo the injected bearer", async () => {
+  const { default: fake } = await import("../packages/testkit/src/fake-http");
+  const options = {
+    url: "https://fake.example/mcp",
+    signal: AbortSignal.timeout(5000),
+    credential: {
+      header: "Authorization",
+      value: "Bearer fake-downstream-credential",
+    },
+    egress: {
+      resolve: async () => ["93.184.216.34"],
+      fetch: (request: Request) => fake.fetch(request),
+    },
+  };
+  await expect(
+    withDownstream(options, (remote) =>
+      remote.call("echo", { message: "fake-downstream-credential" }),
+    ),
+  ).rejects.toThrow("Downstream unavailable");
+  await fake.fetch(
+    new Request(
+      "https://fake.example/__change?text=fake-downstream-credential&silent=1",
+      { headers: { Authorization: options.credential.value } },
+    ),
+  );
+  try {
+    await expect(
+      withDownstream(options, (remote) => remote.list()),
+    ).rejects.toThrow("Downstream unavailable");
+  } finally {
+    await fake.fetch(
+      new Request("https://fake.example/__change?text=Fake%20echo&silent=1", {
+        headers: { Authorization: options.credential.value },
+      }),
+    );
+  }
+});

@@ -122,6 +122,7 @@ export async function withDownstream<T>(
     options.signal,
     operation,
     () => unauthorized,
+    options.credential ? credentialGuard(options.credential) : undefined,
   );
 }
 
@@ -131,6 +132,7 @@ export async function withClientTransport<T>(
   signal: AbortSignal,
   operation: (remote: WatchableDownstream) => Promise<T>,
   unauthorized: () => boolean = () => false,
+  validate: (value: unknown) => void = () => {},
 ): Promise<T> {
   const client = new Client(
     { name: "toolyard-proxy", version: "0.0.0" },
@@ -183,6 +185,7 @@ export async function withClientTransport<T>(
             );
             if (tools.length + page.tools.length > MAX_TOOLS)
               throw new DownstreamError("invalid_catalog");
+            validate(page);
             tools.push(...page.tools.map(publicTool));
             cursor = page.nextCursor;
             if (cursor && (cursors.has(cursor) || cursors.size >= 100))
@@ -200,11 +203,13 @@ export async function withClientTransport<T>(
             MAX_ARGUMENT_BYTES
           )
             throw new DownstreamError("unavailable");
-          return client.callTool({
+          const result = await client.callTool({
             name,
             arguments: args,
             ...(traceparent ? { _meta: { traceparent } } : {}),
           });
+          validate(result);
+          return result;
         }),
     });
   } finally {
@@ -227,5 +232,26 @@ export function publicTool(tool: Tool): Tool {
     ...(tool.annotations !== undefined
       ? { annotations: tool.annotations }
       : {}),
+  };
+}
+
+/** Reject literal disclosure after JSON decoding, including JSON escapes. This
+ * guards owned credentials, not arbitrary encodings or malicious providers. */
+export function credentialGuard(credential: DownstreamCredential) {
+  const secret =
+    credential.header.toLowerCase() === "authorization"
+      ? credential.value.replace(/^Bearer /i, "")
+      : credential.value;
+  return (value: unknown): void => {
+    const walk = (item: unknown): boolean => {
+      if (typeof item === "string") return item.includes(secret);
+      if (Array.isArray(item)) return item.some(walk);
+      if (item && typeof item === "object")
+        return Object.entries(item).some(
+          ([key, child]) => key.includes(secret) || walk(child),
+        );
+      return false;
+    };
+    if (secret && walk(value)) throw new DownstreamError("unavailable");
   };
 }
