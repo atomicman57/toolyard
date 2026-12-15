@@ -5,6 +5,7 @@ import type {
 } from "@cloudflare/workers-types";
 import { isRisk, type RegistryCore } from "@toolyard/core";
 import {
+  LIMITS,
   repositories,
   type Server,
   sameOrigin,
@@ -53,6 +54,13 @@ const FINGERPRINT = /^[a-f0-9]{64}$/;
 export const REVOKED_AGENT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 /** Rows removed per maintenance run; a larger backlog drains over later runs. */
 const REVOKED_AGENT_PURGE_BATCH = 100;
+/** Outlives the 30-second downstream deadline, so a lapsed lease has no live call. */
+const LEASE_MS = 35_000;
+interface Lease {
+  readonly id: string;
+  readonly agentId: string;
+  readonly expiresAt: number;
+}
 interface Listener {
   readonly controller: ReadableStreamDefaultController<Uint8Array>;
   readonly agent: string;
@@ -220,6 +228,66 @@ export class RegistryCoordinator {
       serialize: (action) => this.serialize(action),
     });
     return this.downstreamOAuth;
+  }
+  /** Call slots, counted across every isolate. These run outside the write queue, where
+   * a sync can wait on a slow server: one such server must not stall calls to others.
+   * The storage transaction alone keeps the count exact.
+   */
+  private async leaseRoute(
+    request: Request,
+    segments: readonly string[],
+    headers: HeadersInit,
+  ): Promise<Response | undefined> {
+    if (segments[0] !== "leases" || request.method !== "POST") return undefined;
+    const reply = (body: object, status = 200) =>
+      Response.json(body, { status, headers });
+    const body = (await json(request)) as {
+      serverId?: unknown;
+      agentId?: unknown;
+      release?: unknown;
+    };
+    const valid = (value: unknown): value is string =>
+      typeof value === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(value);
+    const { serverId, agentId, release } = body;
+    if (!valid(serverId)) throw new InvalidRequest();
+    const key = `leases:${serverId}`;
+    const update = <T>(change: (active: Lease[]) => [Lease[], T]) =>
+      this.ctx.storage.transaction(async (tx) => {
+        const now = Date.now();
+        const active = ((await tx.get<Lease[]>(key)) ?? []).filter(
+          (item) => item.expiresAt > now,
+        );
+        const [next, result] = change(active);
+        if (next.length) await tx.put(key, next);
+        else await tx.delete(key);
+        return result;
+      });
+    if (release !== undefined) {
+      if (!valid(release)) throw new InvalidRequest();
+      await update((active) => [
+        active.filter((item) => item.id !== release),
+        undefined,
+      ]);
+      return reply({ released: true });
+    }
+    if (!valid(agentId)) throw new InvalidRequest();
+    if (!(await this.repo().servers.get(serverId))?.enabled)
+      return reply({ error: "server_unavailable" }, 404);
+    const id = crypto.randomUUID();
+    const refused = await update<string | undefined>((active) => {
+      if (active.length >= LIMITS.callsPerServer)
+        return [active, "server_busy"];
+      if (
+        active.filter((item) => item.agentId === agentId).length >=
+        LIMITS.callsPerServerPerAgent
+      )
+        return [active, "agent_busy"];
+      return [
+        [...active, { id, agentId, expiresAt: Date.now() + LEASE_MS }],
+        undefined,
+      ];
+    });
+    return refused ? reply({ error: refused }, 429) : reply({ id });
   }
   /** OAuth steps wait on other people's servers, so they run outside the write queue
    * and never hold up an approval or a revocation.
@@ -476,6 +544,8 @@ export class RegistryCoordinator {
       }
       const oauth = await this.oauthRoute(request, segments, headers);
       if (oauth) return oauth;
+      const lease = await this.leaseRoute(request, segments, headers);
+      if (lease) return lease;
       return await this.serialize(async () => {
         const repo = this.repo();
         if (segments[0] === "devices") {
@@ -528,47 +598,6 @@ export class RegistryCoordinator {
               });
             return Response.json({ revoked: true }, { headers });
           }
-        }
-        if (segments[0] === "leases" && request.method === "POST") {
-          const body = (await json(request)) as {
-            serverId?: unknown;
-            release?: unknown;
-          };
-          if (
-            typeof body.serverId !== "string" ||
-            !/^[a-zA-Z0-9_-]{1,64}$/.test(body.serverId)
-          )
-            throw new InvalidRequest();
-          const key = `leases:${body.serverId}`;
-          const now = Date.now();
-          const active = (
-            (await this.ctx.storage.get<
-              Array<{ id: string; expiresAt: number }>
-            >(key)) ?? []
-          ).filter((item) => item.expiresAt > now);
-          if (body.release !== undefined) {
-            if (typeof body.release !== "string") throw new InvalidRequest();
-            await this.ctx.storage.put(
-              key,
-              active.filter((item) => item.id !== body.release),
-            );
-            return Response.json({ released: true }, { headers });
-          }
-          const server = await repo.servers.get(body.serverId);
-          if (!server?.enabled)
-            return Response.json(
-              { error: "server_unavailable" },
-              { status: 404, headers },
-            );
-          if (active.length >= 8)
-            return Response.json(
-              { error: "server_busy" },
-              { status: 429, headers },
-            );
-          const id = crypto.randomUUID();
-          active.push({ id, expiresAt: now + 35_000 });
-          await this.ctx.storage.put(key, active);
-          return Response.json({ id }, { headers });
         }
         if (segments[0] === "events" && request.method === "POST") {
           const event = await json(request);
@@ -669,6 +698,15 @@ export class RegistryCoordinator {
               { error: "server_limit" },
               { status: 409, headers },
             );
+          // Devices are revoked through this same queue, so the check can't go stale.
+          if (body.transport === "connector") {
+            const device = await repo.devices.get(body.connectorId ?? "");
+            if (!device || device.revokedAt !== null)
+              return Response.json(
+                { error: "unknown_device" },
+                { status: 400, headers },
+              );
+          }
           // Explicit fields only; no workspace or secret can be supplied by a caller.
           await repo.servers.create({
             id: body.id,
@@ -820,7 +858,18 @@ export class RegistryCoordinator {
               body.name,
               body.risk,
             );
-            if (updated) this.publish();
+            if (updated) {
+              console.info(
+                JSON.stringify({
+                  event: "registry.tool.risk_changed",
+                  workspaceId: this.scope().workspaceId,
+                  serverId: id,
+                  tool: body.name,
+                  risk: body.risk,
+                }),
+              );
+              this.publish();
+            }
             return Response.json(
               { updated },
               { status: updated ? 200 : 404, headers },

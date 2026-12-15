@@ -36,7 +36,10 @@ export async function journalEvent(
   );
   if (!response.ok) throw new Error("Audit unavailable");
 }
-/** Standard Webhooks-compatible HMAC: id.timestamp.payload, v1 base64. */
+/** The Standard Webhooks signature: HMAC-SHA256 of id.timestamp.payload, v1 base64.
+ * The key is the secret's raw UTF-8 bytes. Standard Webhooks libraries expect a
+ * base64 `whsec_` secret instead, so give them the base64 of this one.
+ */
 export async function webhookHeaders(
   secret: string,
   id: string,
