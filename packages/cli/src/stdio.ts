@@ -12,7 +12,10 @@ export async function stdioBridge(url: string, key: string): Promise<void> {
   );
   await remote.connect(
     new StreamableHTTPClientTransport(new URL(url), {
-      requestInit: { headers: { Authorization: `Bearer ${key}` } },
+      requestInit: {
+        redirect: "error",
+        headers: { Authorization: `Bearer ${key}` },
+      },
     }),
   );
   const server = new Server(
