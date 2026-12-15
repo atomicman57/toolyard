@@ -441,39 +441,38 @@ describe("tokens", () => {
     expect(good.status).toBe(200);
     expect((await exchange(app.saved.verifier ?? "")).status).toBe(400);
   });
-  it("rotates refresh tokens and ends the previous one after its successor is used", async () => {
+  const refreshWith = (clientId: string) => async (token: string) => {
+    const response = await tokenRequest({
+      grant_type: "refresh_token",
+      refresh_token: token,
+      client_id: clientId,
+    });
+    return {
+      status: response.status,
+      body: (await response.json()) as {
+        access_token: string;
+        refresh_token: string;
+        error?: string;
+      },
+    };
+  };
+  it("rotates refresh tokens and lets a client retry a lost response", async () => {
     const { app, client, tokens, clientId } = await connected();
     await client.close();
-    const refresh = async (token = "") => {
-      const response = await tokenRequest({
-        grant_type: "refresh_token",
-        refresh_token: token,
-        client_id: clientId,
-      });
-      return {
-        status: response.status,
-        body: (await response.json()) as {
-          access_token: string;
-          refresh_token: string;
-        },
-      };
-    };
-    const first = await refresh(tokens.refresh_token);
-    expect(first.status).toBe(200);
-    expect(first.body.refresh_token).not.toBe(tokens.refresh_token);
-    // Pin the library grace window: replay succeeds until the successor is used.
-    const replay = await refresh(tokens.refresh_token);
-    expect(replay.status).toBe(200);
-    expect((await listing(replay.body.access_token)).status).toBe(200);
-    const second = await refresh(replay.body.refresh_token);
-    expect(second.status).toBe(200);
-    expect((await listing(second.body.access_token)).status).toBe(200);
-    expect((await refresh(tokens.refresh_token)).status).toBe(400);
+    const refresh = refreshWith(clientId);
+    const original = tokens.refresh_token ?? "";
+    const lost = await refresh(original);
+    expect(lost.status).toBe(200);
+    expect(lost.body.refresh_token).not.toBe(original);
+    // Grace: the previous token works until its successor is used.
+    const retried = await refresh(original);
+    expect(retried.status).toBe(200);
+    expect((await listing(retried.body.access_token)).status).toBe(200);
     // The SDK refreshes on its own with what it stored.
     app.saved.tokens = {
       ...tokens,
       access_token: "expired-synthetic-token",
-      refresh_token: second.body.refresh_token,
+      refresh_token: retried.body.refresh_token,
     };
     expect(
       await auth(app.provider, {
@@ -481,6 +480,45 @@ describe("tokens", () => {
         fetchFn: app.localFetch,
       }),
     ).toBe("AUTHORIZED");
+  });
+  it("revokes the whole grant when a rotated refresh token is replayed", async () => {
+    const { client, tokens, clientId } = await connected();
+    await client.close();
+    const refresh = refreshWith(clientId);
+    const original = tokens.refresh_token ?? "";
+    const first = await refresh(original);
+    const second = await refresh(first.body.refresh_token);
+    expect((await listing(second.body.access_token)).status).toBe(200);
+    expect((await refresh(original)).body.error).toBe("invalid_grant");
+    expect((await listing(second.body.access_token)).status).toBe(401);
+    expect((await refresh(second.body.refresh_token)).status).toBe(400);
+    expect(sandbox.logs.join("\n")).toContain("oauth.refresh_reused");
+  });
+  it("revokes the whole grant when a replay inside the grace window forks it", async () => {
+    const { client, tokens, clientId } = await connected();
+    await client.close();
+    const refresh = refreshWith(clientId);
+    const original = tokens.refresh_token ?? "";
+    const owner = await refresh(original);
+    const thief = await refresh(original);
+    expect(thief.status).toBe(200);
+    expect((await refresh(owner.body.refresh_token)).status).toBe(400);
+    expect((await listing(thief.body.access_token)).status).toBe(401);
+    expect((await refresh(thief.body.refresh_token)).status).toBe(400);
+  });
+  it("keeps the grant when a refresh token was never issued", async () => {
+    const { client, tokens, clientId } = await connected();
+    await client.close();
+    const refresh = refreshWith(clientId);
+    const original = tokens.refresh_token ?? "";
+    const forged = `${original.split(":").slice(0, 2).join(":")}:${"x".repeat(32)}`;
+    expect((await refresh(forged)).body.error).toBe("invalid_grant");
+    expect((await refresh(original)).status).toBe(200);
+  });
+  it("refuses an oversized token request", async () => {
+    expect((await tokenRequest({ padding: "x".repeat(17_000) })).status).toBe(
+      413,
+    );
   });
   it("stores no token, code or secret in KV or D1 as plaintext", async () => {
     const { client, callback, tokens } = await connected();

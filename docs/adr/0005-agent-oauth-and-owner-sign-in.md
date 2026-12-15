@@ -63,10 +63,17 @@ agent names.
   disconnects everything.
 - Losing the owner token means setting a new hash. Nothing can recover the old one.
 
-Refresh-token reuse does not revoke the grant. The provider's callback receives
-neither the presented token nor a rotation generation; its public API has no strict
-reuse option. Wrapping its private KV records would still lack atomicity across
-locations. We accept the documented grace window with a seven-day absolute refresh
-TTL, reducing the maximum exposure by over fourfold, rather than claim reliable
-reuse revocation. Owners must consent again after expiry. The rotation regression
-test explicitly pins successful grace replay and later rejection.
+**Refresh-token reuse revokes the grant.** `workers-oauth-provider` rejects a
+superseded refresh token but leaves its grant alive, and has no option to change that.
+The gateway wraps the token endpoint instead of reading the library's private records:
+it stores the hash of each refresh token it issues, with that grant's ID, for the
+token's lifetime. When the library answers `invalid_grant` to a token with such a
+record, the token was replayed, or was displaced by a replay, so the gateway calls the
+library's public `revokeGrant`. A token it never issued revokes nothing, so knowing a
+grant ID isn't enough to disconnect a client.
+
+This keeps the library's grace window for lost responses. Two parallel refreshes by one
+client can look like a fork and force a new consent. KV is eventually consistent across
+locations, so detection can lag by about a minute; the refresh lifetime was cut from 30
+to seven days to bound that exposure. A Durable Object per grant would make it strict,
+at the price of a second store for grants the library already owns.
