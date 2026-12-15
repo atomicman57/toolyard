@@ -86,3 +86,27 @@ export const secrets = sqliteTable(
     check("secrets_wrapped_dek_length", sql`length(${t.wrappedDek}) = 48`),
   ],
 );
+
+export const agents = sqliteTable(
+  "agents",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id),
+    id: text("id").notNull(),
+    name: text("name").notNull(),
+    keyHash: text("key_hash").notNull(),
+    keyPrefix: text("key_prefix").notNull(),
+    createdAt: integer("created_at").notNull(),
+    revokedAt: integer("revoked_at"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.id] }),
+    unique().on(t.workspaceId, t.keyHash),
+    check("agents_prefix", sql`length(${t.keyPrefix}) = 12`),
+    check(
+      "agents_hash",
+      sql`length(${t.keyHash}) = 64 and ${t.keyHash} not glob '*[^0-9a-f]*'`,
+    ),
+  ],
+);

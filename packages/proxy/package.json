@@ -13,5 +13,9 @@
   "devDependencies": {
     "@toolyard/config": "workspace:*"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "ipaddr.js": "2.3.0"
+  }
 }

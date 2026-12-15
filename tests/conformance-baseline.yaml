@@ -1,0 +1,33 @@
+# Conformance 0.1.16 active suite. Reasons by group in docs/protocol-support.md.
+server:
+  # Unsupported capabilities: never exempt protocol/authentication failures.
+  - logging-set-level
+  - completion-complete
+  # Reference runner names are unprefixed; actual prefixed list/call is mandatory in gateway.test.ts.
+  - tools-call-simple-text
+  - tools-call-image
+  - tools-call-audio
+  - tools-call-embedded-resource
+  - tools-call-mixed-content
+  - tools-call-with-logging
+  - tools-call-error
+  - tools-call-with-progress
+  - tools-call-sampling
+  - tools-call-elicitation
+  # No elicitation bridge; this is separate from owner action approval.
+  - elicitation-sep1034-defaults
+  # Stateless legacy compatibility deliberately has no session id.
+  - server-sse-multiple-streams
+  - elicitation-sep1330-enums
+  # Resource and prompt aggregation are explicitly outside v0.1.
+  - resources-list
+  - resources-read-text
+  - resources-read-binary
+  - resources-templates-read
+  - resources-subscribe
+  - resources-unsubscribe
+  - prompts-list
+  - prompts-get-simple
+  - prompts-get-with-args
+  - prompts-get-embedded-resource
+  - prompts-get-with-image

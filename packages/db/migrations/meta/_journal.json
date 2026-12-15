@@ -15,6 +15,13 @@
       "when": 1797285683236,
       "tag": "0001_special_green_goblin",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797287925445,
+      "tag": "0002_superb_johnny_storm",
+      "breakpoints": true
     }
   ]
 }

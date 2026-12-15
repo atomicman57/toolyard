@@ -1,0 +1,315 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { D1Database } from "@cloudflare/workers-types";
+import {
+  INVALID_PARAMS,
+  ProtocolError,
+  Server,
+} from "@modelcontextprotocol/server";
+import type { GatewayCore } from "@toolyard/core";
+import { repositories, type WorkspaceScope } from "@toolyard/db";
+import {
+  type Downstream,
+  MAX_ARGUMENT_BYTES,
+  type PinnedEgress,
+  type Tool,
+  withDownstream,
+} from "@toolyard/proxy";
+import { type Keyring, vault } from "@toolyard/vault";
+import { createMcpHandler } from "agents/mcp/server";
+import { type Context, Hono } from "hono";
+import ipaddr from "ipaddr.js";
+
+export interface RateLimiter {
+  limit(input: { key: string }): Promise<{ success: boolean }>;
+}
+/** Budgets are configured in wrangler.jsonc; all three key by workspace. */
+export interface GatewayBindings {
+  DB: D1Database;
+  /** Every request, before D1: bounds database reads per client network. */
+  CLIENT_LIMITER: RateLimiter;
+  /** Strict: charged only by missing, malformed or rejected credentials. */
+  AUTH_LIMITER: RateLimiter;
+  /** Looser: charged per authenticated agent, independent of client address. */
+  AGENT_LIMITER: RateLimiter;
+}
+/** Matches the `period` of every limiter in wrangler.jsonc. */
+export const RATE_LIMIT_PERIOD_SECONDS = 60;
+export interface GatewayDependencies {
+  readonly scope: WorkspaceScope;
+  readonly core: GatewayCore;
+  readonly keyring: Keyring;
+  readonly egress: PinnedEgress;
+}
+interface RequestState {
+  readonly agentId: string;
+  readonly repo: ReturnType<typeof repositories>;
+  readonly request: Request;
+}
+/** Rate-limit bucket for the trusted Cloudflare client address. IPv6 clients
+ * control a whole /64, so they share one bucket; IPv4 (and IPv4-mapped IPv6)
+ * buckets by address. Returns undefined when the address is missing or invalid,
+ * so callers can refuse instead of pooling unattributable traffic together.
+ */
+export function clientBucket(value: string | undefined): string | undefined {
+  if (!value || !ipaddr.isValid(value)) return undefined;
+  const address = ipaddr.process(value);
+  if (address.kind() === "ipv4") return address.toString();
+  const network = address.toByteArray().slice(0, 8);
+  return `${ipaddr.fromByteArray([...network, 0, 0, 0, 0, 0, 0, 0, 0]).toString()}/64`;
+}
+type GatewayContext = Context<{ Bindings: GatewayBindings }>;
+/** The auth scheme is case-insensitive (RFC 9110 section 11.1), so `bearer` and
+ * `BEARER` are accepted. The key is not: its prefix and body are matched exactly
+ * and hashed byte for byte.
+ */
+export function apiKey(authorization: string | undefined): string | undefined {
+  const separator = authorization?.indexOf(" ") ?? -1;
+  if (!authorization || separator < 0) return undefined;
+  const key = authorization.slice(separator + 1);
+  return authorization.slice(0, separator).toLowerCase() === "bearer" &&
+    /^ty_(?:test|live)_[A-Za-z0-9_-]{43}$/.test(key)
+    ? key
+    : undefined;
+}
+export async function hashApiKey(key: string): Promise<string> {
+  const bytes = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)),
+  );
+  return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join(
+    "",
+  );
+}
+/** All executable core behavior is supplied by owner issue #2. No fallback policy. */
+export function createGateway(dependencies: GatewayDependencies) {
+  const catalogs = new Map<string, { expires: number; tools: Tool[] }>();
+  const state = new AsyncLocalStorage<RequestState>();
+  function current(): RequestState {
+    const value = state.getStore();
+    if (!value) throw new Error("Missing authenticated request");
+    return value;
+  }
+  const notFound = () => new ProtocolError(INVALID_PARAMS, "Tool not found");
+  async function downstream<T>(
+    operation: (
+      remote: Downstream,
+      server: Awaited<
+        ReturnType<RequestState["repo"]["servers"]["list"]>
+      >[number],
+    ) => Promise<T>,
+  ): Promise<T> {
+    const { repo, request } = current();
+    const enabled = (await repo.servers.list()).filter(
+      (server) => server.enabled,
+    );
+    // This slice deliberately supports one bearer HTTP server. Registry aggregation follows.
+    const server = enabled[0];
+    if (
+      enabled.length !== 1 ||
+      !server ||
+      server.transport !== "http" ||
+      server.authKind !== "bearer" ||
+      !server.url
+    )
+      throw new Error("Server unavailable");
+    const encrypted = await repo.secrets.get(server.id, "bearer");
+    if (
+      !encrypted ||
+      (encrypted.expiresAt !== null && encrypted.expiresAt <= Date.now())
+    )
+      throw new Error("Credential unavailable");
+    const bytes = await vault(dependencies.keyring).open(
+      {
+        workspaceId: dependencies.scope.workspaceId,
+        serverId: server.id,
+        field: "bearer",
+      },
+      encrypted,
+    );
+    try {
+      const bearer = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      return await withDownstream(
+        {
+          url: server.url,
+          bearer,
+          signal: AbortSignal.any([
+            request.signal,
+            AbortSignal.timeout(30_000),
+          ]),
+          egress: dependencies.egress,
+        },
+        (remote) =>
+          operation(
+            {
+              call: (name, args) => remote.call(name, args),
+              list: async () => {
+                const key = JSON.stringify([
+                  server.id,
+                  server.url,
+                  encrypted.keyVersion,
+                  encrypted.updatedAt,
+                ]);
+                const cached = catalogs.get(key);
+                if (cached && cached.expires > Date.now()) return cached.tools;
+                const tools = await remote.list();
+                if (catalogs.size >= 64) catalogs.clear();
+                catalogs.set(key, { expires: Date.now() + 5_000, tools });
+                return tools;
+              },
+            },
+            server,
+          ),
+      );
+    } finally {
+      bytes.fill(0);
+    }
+  }
+  async function visible(
+    remote: Downstream,
+    server: { id: string; slug: string },
+  ): Promise<Array<{ tool: Tool; exposed: string }>> {
+    const result: Array<{ tool: Tool; exposed: string }> = [];
+    for (const tool of await remote.list()) {
+      const decision = await dependencies.core.decide({
+        agentId: current().agentId,
+        workspaceId: dependencies.scope.workspaceId,
+        serverId: server.id,
+        serverSlug: server.slug,
+        toolName: tool.name,
+        rules: [],
+      });
+      // TODO(#4): approval-required calls stay hidden until the owner approval path exists.
+      if (decision !== "allow") continue;
+      const exposed = dependencies.core.exposedName(server.slug, tool.name);
+      if (
+        !/^[a-zA-Z0-9_-]{1,64}$/.test(exposed) ||
+        result.some((entry) => entry.exposed === exposed)
+      )
+        throw new Error("Invalid exposed catalog");
+      result.push({ tool, exposed });
+    }
+    return result.sort((a, b) =>
+      a.exposed < b.exposed ? -1 : a.exposed > b.exposed ? 1 : 0,
+    );
+  }
+  const handler = createMcpHandler(() => {
+    const server = new Server(
+      { name: "toolyard", version: "0.0.0" },
+      {
+        capabilities: { tools: {} },
+        cacheHints: { "tools/list": { ttlMs: 0, cacheScope: "private" } },
+      },
+    );
+    server.setRequestHandler("tools/list", async () => {
+      try {
+        return await downstream(async (remote, registered) => ({
+          tools: (await visible(remote, registered)).map(
+            ({ tool, exposed }) => ({ ...tool, name: exposed }),
+          ),
+        }));
+      } catch {
+        throw new ProtocolError(-32603, "Downstream unavailable");
+      }
+    });
+    server.setRequestHandler("tools/call", async (request) => {
+      try {
+        return await downstream(async (remote, registered) => {
+          const entry = (await visible(remote, registered)).find(
+            ({ exposed }) => exposed === request.params.name,
+          );
+          if (!entry) throw notFound();
+          // Arguments only; neither agent credentials nor untrusted request _meta pass downstream.
+          return remote.call(entry.tool.name, request.params.arguments ?? {});
+        });
+      } catch (error) {
+        if (error instanceof ProtocolError && error.code === INVALID_PARAMS)
+          throw notFound();
+        throw new ProtocolError(-32603, "Downstream unavailable");
+      }
+    });
+    return server;
+  });
+  const app = new Hono<{ Bindings: GatewayBindings }>();
+  app.onError(() =>
+    Response.json(
+      { error: "gateway_unavailable" },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
+    ),
+  );
+  const limited = (context: GatewayContext) =>
+    context.json({ error: "rate_limited" }, 429, {
+      "Retry-After": String(RATE_LIMIT_PERIOD_SECONDS),
+    });
+  const unauthorized = async (context: GatewayContext, bucket: string) =>
+    (await context.env.AUTH_LIMITER.limit({ key: bucket })).success
+      ? context.json({ error: "unauthorized" }, 401, {
+          "WWW-Authenticate": 'Bearer realm="toolyard"',
+        })
+      : limited(context);
+  app.all("/mcp", async (context) => {
+    context.header("Cache-Control", "no-store");
+    // Cloudflare always sets CF-Connecting-IP; self-hosted proxies must overwrite it.
+    // Its absence is a deployment fault, so refuse rather than share an "unknown"
+    // bucket that one noisy client could exhaust for everybody else.
+    const client = clientBucket(context.req.header("CF-Connecting-IP"));
+    if (!client)
+      return context.json({ error: "client_address_unavailable" }, 503);
+    const bucket = `${dependencies.scope.workspaceId}:${client}`;
+    // Throttle BEFORE D1, including unknown but syntactically valid keys. Never key by
+    // attacker-controlled bearer: rotating unknown keys must not bypass this budget.
+    if (!(await context.env.CLIENT_LIMITER.limit({ key: bucket })).success)
+      return limited(context);
+    const key = apiKey(context.req.header("Authorization"));
+    if (!key) return unauthorized(context, bucket);
+    const repo = repositories(context.env.DB, dependencies.scope);
+    const agent = await repo.agents.authenticate(await hashApiKey(key));
+    if (!agent) return unauthorized(context, bucket);
+    if (
+      !(
+        await context.env.AGENT_LIMITER.limit({
+          key: `${dependencies.scope.workspaceId}:${agent.id}`,
+        })
+      ).success
+    )
+      return limited(context);
+    // TODO(#3): OAuth authentication joins here, independently of the admin session.
+    if (context.req.method === "POST") {
+      const reader = context.req.raw.clone().body?.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      if (reader) {
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          size += chunk.value.byteLength;
+          if (size > MAX_ARGUMENT_BYTES + 1024) {
+            void reader.cancel();
+            return context.json({ error: "body_too_large" }, 413);
+          }
+          chunks.push(chunk.value);
+        }
+      }
+      const bytes = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.length;
+      }
+      const body = new TextDecoder().decode(bytes);
+      try {
+        const parsed: unknown = JSON.parse(body);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+          return context.json({ error: "invalid_request" }, 400);
+      } catch {
+        return context.json({ error: "invalid_json" }, 400);
+      }
+    }
+    const response = await state.run(
+      { agentId: agent.id, repo, request: context.req.raw },
+      () => handler(context.req.raw, context.env, context.executionCtx),
+    );
+    const headers = new Headers(response.headers);
+    headers.set("Cache-Control", "no-store");
+    return new Response(response.body, { status: response.status, headers });
+  });
+  return app;
+}

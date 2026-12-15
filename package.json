@@ -20,9 +20,12 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
     "@cloudflare/workers-types": "5.20261210.1",
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/conformance": "0.1.16",
     "@types/node": "24.10.1",
     "@vitest/coverage-v8": "5.1.2",
     "drizzle-kit": "0.31.11",
+    "esbuild": "0.28.2",
     "miniflare": "5.20261208.1",
     "turbo": "2.11.14",
     "typescript": "7.0.2",

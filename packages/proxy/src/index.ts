@@ -1,1 +1,152 @@
-export {};
+import { guardedFetch, outboundUrl, type PinnedEgress } from "./egress";
+
+export type { EgressConnect, EgressSocket, PinnedEgress } from "./egress";
+export { guardedFetch, outboundUrl } from "./egress";
+export const MAX_TOOLS = 256;
+export const MAX_ARGUMENT_BYTES = 64 * 1024;
+export const MAX_RESULT_BYTES = 1024 * 1024;
+
+import {
+  type CallToolResult,
+  Client,
+  StreamableHTTPClientTransport,
+  type Tool,
+} from "@modelcontextprotocol/client";
+
+export type { CallToolResult, Tool } from "@modelcontextprotocol/client";
+export class DownstreamError extends Error {
+  constructor(readonly code: "unavailable" | "invalid_catalog") {
+    super(`Downstream ${code}`);
+    this.name = "DownstreamError";
+  }
+}
+export interface Downstream {
+  list(): Promise<Tool[]>;
+  call(name: string, args: Record<string, unknown>): Promise<CallToolResult>;
+}
+export interface DownstreamOptions {
+  readonly url: string;
+  readonly bearer: string;
+  readonly signal: AbortSignal;
+  readonly egress: PinnedEgress;
+}
+/** One authenticated connection per operation. Never receives an agent's credential. */
+export async function withDownstream<T>(
+  options: DownstreamOptions,
+  operation: (server: Downstream) => Promise<T>,
+): Promise<T> {
+  let url: URL;
+  try {
+    url = outboundUrl(options.url);
+  } catch {
+    throw new DownstreamError("unavailable");
+  }
+  const requestFetch = guardedFetch(options.egress);
+  const client = new Client(
+    { name: "toolyard-proxy", version: "0.0.0" },
+    { versionNegotiation: { mode: "auto" } },
+  );
+  const transport = new StreamableHTTPClientTransport(url, {
+    requestInit: {
+      redirect: "manual",
+      headers: { Authorization: `Bearer ${options.bearer}` },
+      signal: options.signal,
+    },
+    fetch: async (input, init) => {
+      const response = await requestFetch(input, {
+        ...init,
+        redirect: "manual",
+      });
+      if (response.status >= 300 && response.status < 400)
+        throw new DownstreamError("unavailable");
+      if (!response.body) return response;
+      const reader = response.body.getReader();
+      let length = 0;
+      const limited = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const chunk = await reader.read();
+          if (chunk.done) {
+            controller.close();
+            return;
+          }
+          length += chunk.value.byteLength;
+          if (length > MAX_RESULT_BYTES) {
+            await reader.cancel();
+            controller.error(new DownstreamError("unavailable"));
+          } else controller.enqueue(chunk.value);
+        },
+        cancel: (reason) => reader.cancel(reason),
+      });
+      return new Response(limited, {
+        status: response.status,
+        headers: response.headers,
+      });
+    },
+  });
+  async function safe<R>(operation: () => Promise<R>): Promise<R> {
+    try {
+      return await operation();
+    } catch (error) {
+      if (error instanceof DownstreamError) throw error;
+      throw new DownstreamError("unavailable");
+    }
+  }
+  try {
+    await safe(() => client.connect(transport));
+    return await operation({
+      list: () =>
+        safe(async () => {
+          const tools: Tool[] = [];
+          const cursors = new Set<string>();
+          let cursor: string | undefined;
+          do {
+            const page = await client.listTools(
+              cursor ? { cursor } : undefined,
+              {
+                cacheMode: "refresh",
+              },
+            );
+            if (tools.length + page.tools.length > MAX_TOOLS)
+              throw new DownstreamError("invalid_catalog");
+            tools.push(...page.tools.map(publicTool));
+            cursor = page.nextCursor;
+            if (cursor && (cursors.has(cursor) || cursors.size >= 100))
+              throw new DownstreamError("invalid_catalog");
+            if (cursor) cursors.add(cursor);
+          } while (cursor);
+          if (new Set(tools.map((tool) => tool.name)).size !== tools.length)
+            throw new DownstreamError("invalid_catalog");
+          return tools;
+        }),
+      call: (name, args) =>
+        safe(async () => {
+          if (
+            new TextEncoder().encode(JSON.stringify(args)).length >
+            MAX_ARGUMENT_BYTES
+          )
+            throw new DownstreamError("unavailable");
+          return client.callTool({ name, arguments: args });
+        }),
+    });
+  } finally {
+    await client.close().catch(() => {});
+  }
+}
+
+/** Explicit allow-list: downstream extensions and _meta never enter an agent catalog. */
+export function publicTool(tool: Tool): Tool {
+  return {
+    name: tool.name,
+    ...(tool.title !== undefined ? { title: tool.title } : {}),
+    ...(tool.description !== undefined
+      ? { description: tool.description }
+      : {}),
+    inputSchema: tool.inputSchema,
+    ...(tool.outputSchema !== undefined
+      ? { outputSchema: tool.outputSchema }
+      : {}),
+    ...(tool.annotations !== undefined
+      ? { annotations: tool.annotations }
+      : {}),
+  };
+}

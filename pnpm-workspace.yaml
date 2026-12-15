@@ -5,6 +5,16 @@ packages:
 allowBuilds:
   esbuild: true
   workerd: true
+  core-js-pure: false
+
+# pnpm's default one-day minimumReleaseAge would block these exact pins, both
+# published on 2026-12-14: agents 0.36.2 is the release whose exact
+# @modelcontextprotocol/server 2.4.0 peer matches the SDK pins, and hono 5.0.3 is
+# the gateway router pinned in the same change. Exact versions only, never ranges.
+# Remove both entries on or after 2026-12-16, once the cooldown has elapsed.
+minimumReleaseAgeExclude:
+  - agents@0.36.2
+  - hono@5.0.3
 
 overrides:
   "@esbuild-kit/core-utils>esbuild": 0.25.12
