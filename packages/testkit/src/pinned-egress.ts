@@ -32,6 +32,8 @@ interface Scenario {
   readonly response: string;
   readonly init?: RequestInit;
   readonly stall?: "connect" | "handshake" | "body";
+  /** Deliver the response this many bytes at a time instead of all at once. */
+  readonly segment?: number;
   readonly rejects?: boolean;
   readonly expect: (
     response: Response,
@@ -45,6 +47,8 @@ interface Scenario {
 const abortShaped = (error: unknown): boolean =>
   error instanceof Error &&
   (error.name === "AbortError" || error.name === "TimeoutError");
+/** A response head of this size must be refused; adapters may set a lower cap. */
+const MAX_HEADER_BYTES = 64 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const unbracket = (hostname: string) => hostname.replace(/^\[|\]$/g, "");
@@ -58,6 +62,7 @@ function fakeSocket(
   response: string,
   reachable: boolean,
   stall?: Scenario["stall"],
+  segment = Number.POSITIVE_INFINITY,
 ): EgressSocket {
   let upgraded = false;
   const plaintext: EgressSocket = {
@@ -84,18 +89,20 @@ function fakeSocket(
       const head = new Promise<void>((resolve) => {
         headReceived = resolve;
       });
-      let sent = false;
+      const wire = encoder.encode(response);
+      let sent = 0;
       return {
         readable: new ReadableStream<Uint8Array>({
           async pull(controller) {
-            if (sent) {
+            if (sent >= wire.length) {
               controller.close();
               return;
             }
             await head;
             if (stall === "body") await new Promise(() => {});
-            sent = true;
-            controller.enqueue(encoder.encode(response));
+            const end = Math.min(wire.length, sent + segment);
+            controller.enqueue(wire.slice(sent, end));
+            sent = end;
           },
         }),
         writable: new WritableStream<Uint8Array>({
@@ -247,6 +254,76 @@ const scenarios: readonly Scenario[] = [
       expect: () => {},
     }),
   ),
+  {
+    name: "response split across single-byte reads",
+    url: "https://api.example/mcp",
+    addresses: ["93.184.216.34"],
+    segment: 1,
+    response:
+      "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\no\r\n1\r\nk\r\n0\r\n\r\n",
+    expect: async (response) => {
+      if ((await response.text()) !== "ok")
+        throw new Error("framing depends on how the peer splits its writes");
+    },
+  },
+  {
+    name: "HTTP/1.0 body ends when the peer closes",
+    url: "https://api.example/mcp",
+    addresses: ["93.184.216.34"],
+    response: "HTTP/1.0 200 OK\r\nX-Test: legacy\r\n\r\nread to close",
+    expect: async (response) => {
+      if (
+        response.headers.get("X-Test") !== "legacy" ||
+        (await response.text()) !== "read to close"
+      )
+        throw new Error("a read-to-close body was lost or altered");
+    },
+  },
+  {
+    name: "body shorter than Content-Length",
+    url: "https://api.example/mcp",
+    addresses: ["93.184.216.34"],
+    response: "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort",
+    rejects: true,
+    expect: () => {},
+  },
+  {
+    name: "chunked body without its final chunk",
+    url: "https://api.example/mcp",
+    addresses: ["93.184.216.34"],
+    response:
+      "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n",
+    rejects: true,
+    expect: () => {},
+  },
+  {
+    name: "oversized response headers",
+    url: "https://api.example/mcp",
+    addresses: ["93.184.216.34"],
+    response: `HTTP/1.1 200 OK\r\nX-Padding: ${"x".repeat(MAX_HEADER_BYTES)}\r\nContent-Length: 2\r\n\r\nok`,
+    rejects: true,
+    expect: () => {},
+  },
+  // Each pair reads as a complete body under either framing, so only a check for
+  // the conflict itself can reject it.
+  {
+    name: "both Content-Length and Transfer-Encoding",
+    url: "https://api.example/mcp",
+    addresses: ["93.184.216.34"],
+    response:
+      "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n",
+    rejects: true,
+    expect: () => {},
+  },
+  {
+    name: "conflicting Content-Length values",
+    url: "https://api.example/mcp",
+    addresses: ["93.184.216.34"],
+    response:
+      "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 1\r\n\r\nok",
+    rejects: true,
+    expect: () => {},
+  },
   ...(["connect", "handshake", "body"] as const).map(
     (stall): Scenario => ({
       name: `${stall} abort timeout`,
@@ -268,7 +345,9 @@ const scenarios: readonly Scenario[] = [
  *   the expected server (SNI and certificate hostname), before any byte is sent;
  * - the HTTP/1.1 request carries the URL's path and Host, and the response
  *   status and body reach the caller unchanged; redirects are not followed;
- * - POST bodies and Authorization survive, framing is decoded, malformed headers
+ * - POST bodies and Authorization survive; framing is decoded however the peer
+ *   splits its writes, including HTTP/1.0 bodies that end at close; truncated,
+ *   ambiguous or conflicting framing, oversized or malformed headers
  *   and bodies above 1 MiB are rejected for that reason, and abort interrupts
  *   every I/O phase with an AbortError or TimeoutError;
  * - global fetch is forbidden, even as a second, swallowed request.
@@ -296,6 +375,7 @@ export async function checkPinnedEgress(
           scenario.response,
           !scenario.unreachable?.includes(connection.hostname),
           scenario.stall,
+          scenario.segment,
         );
       });
     const fail = (detail: string): never => {

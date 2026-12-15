@@ -1,0 +1,11 @@
+{
+  // Temporary diagnostic Worker, deployed by hand from docs/live-checks.md and
+  // deleted afterwards. It has no database, vault or Durable Object bindings.
+  "name": "toolyard-live-checks",
+  "main": "worker.ts",
+  // Keep equal to apps/gateway/wrangler.jsonc, or the checks prove nothing about it.
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_als"],
+  "workers_dev": true,
+  "preview_urls": false
+}
