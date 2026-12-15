@@ -12,6 +12,7 @@ import {
 } from "@toolyard/db";
 import {
   DownstreamError,
+  DownstreamOAuthError,
   type PinnedEgress,
   publicTool,
   type WatchableDownstream,
@@ -24,6 +25,7 @@ import {
   sealCredential,
   staticCredential,
 } from "./credentials";
+import { connectRequest, DownstreamOAuth } from "./downstream-oauth";
 
 export interface RegistryBindings {
   DB: D1Database;
@@ -34,6 +36,8 @@ export interface RegistryRuntime {
   readonly core: RegistryCore;
   readonly keyring: Keyring;
   readonly egress: PinnedEgress;
+  /** The gateway's public origin. Needed to connect servers that use OAuth. */
+  readonly publicOrigin?: string;
 }
 /** Raised for malformed admin input; mapped to 400 rather than 503. */
 class InvalidRequest extends Error {}
@@ -194,6 +198,76 @@ export class RegistryCoordinator {
       );
     }
   }
+  private downstreamOAuth: DownstreamOAuth | undefined;
+  /** One instance for the object's lifetime: it holds the refreshes in flight. */
+  private oauth(): DownstreamOAuth {
+    const { keyring, egress, publicOrigin } = this.runtime();
+    if (!publicOrigin) throw new Error("public_origin_required");
+    this.downstreamOAuth ??= new DownstreamOAuth({
+      storage: this.ctx.storage,
+      workspaceId: this.scope().workspaceId,
+      repo: () => this.repo(),
+      keyring,
+      egress,
+      publicOrigin,
+      serialize: (action) => this.serialize(action),
+    });
+    return this.downstreamOAuth;
+  }
+  /** OAuth steps wait on other people's servers, so they run outside the write queue
+   * and never hold up an approval or a revocation.
+   */
+  private async oauthRoute(
+    request: Request,
+    segments: readonly string[],
+    headers: HeadersInit,
+  ): Promise<Response | undefined> {
+    if (request.method !== "POST") return undefined;
+    const reply = (body: object, status = 200) =>
+      Response.json(body, { status, headers });
+    if (segments[0] === "oauth" && segments[1] === "callback") {
+      const body = (await json(request)) as Record<string, unknown> | null;
+      const text = (value: unknown) =>
+        typeof value === "string" && value.length <= 4096 ? value : undefined;
+      const state = text(body?.["state"]);
+      if (!state) throw new InvalidRequest();
+      const outcome = await this.oauth().finish({
+        state,
+        code: text(body?.["code"]),
+        iss: text(body?.["iss"]),
+      });
+      console.info(
+        JSON.stringify({ event: "oauth.downstream.callback", outcome }),
+      );
+      return reply({ outcome }, outcome === "connected" ? 200 : 409);
+    }
+    if (segments[0] !== "servers" || !segments[1] || segments[2] !== "oauth")
+      return undefined;
+    const server = await this.repo().servers.get(segments[1]);
+    if (server?.authKind !== "oauth" || !server.url)
+      return reply({ error: "not_found" }, 404);
+    if (segments[3] === "connect") {
+      const input = connectRequest(await json(request));
+      if (!input) throw new InvalidRequest();
+      try {
+        return reply(
+          await this.oauth().begin({ ...server, url: server.url }, input),
+        );
+      } catch (error) {
+        if (error instanceof DownstreamOAuthError)
+          return reply({ error: error.code }, 502);
+        throw error;
+      }
+    }
+    if (segments[3] === "refresh") {
+      const body = (await json(request)) as { seen?: unknown } | null;
+      if (typeof body?.seen !== "number") throw new InvalidRequest();
+      return reply({
+        refreshed: await this.oauth().refresh(server.id, body.seen),
+      });
+    }
+    return undefined;
+  }
   private async connect<T>(
     server: Server,
     action: (remote: WatchableDownstream) => Promise<T>,
@@ -208,6 +282,7 @@ export class RegistryCoordinator {
         keyring,
         egress,
         signal,
+        refresh: (id, seen) => this.oauth().refresh(id, seen),
       },
       ({ remote }) => action(remote),
     );
@@ -391,6 +466,8 @@ export class RegistryCoordinator {
           headers: { ...headers, "Content-Type": "text/event-stream" },
         });
       }
+      const oauth = await this.oauthRoute(request, segments, headers);
+      if (oauth) return oauth;
       return await this.serialize(async () => {
         const repo = this.repo();
         const managed = await manageAgents(request, repo, {
@@ -433,7 +510,8 @@ export class RegistryCoordinator {
             !body.displayName.trim() ||
             body.displayName.length > 128 ||
             body.transport !== "http" ||
-            !["none", "bearer", "header"].includes(body.authKind) ||
+            !["none", "bearer", "header", "oauth"].includes(body.authKind) ||
+            (body.authKind === "oauth" && !this.runtime().publicOrigin) ||
             typeof body.url !== "string" ||
             (body.enabled !== undefined && typeof body.enabled !== "boolean")
           )
@@ -540,7 +618,9 @@ export class RegistryCoordinator {
               return Response.json({ stored: true }, { headers });
             }
             if (request.method === "DELETE") {
-              await repo.secrets.replace(id, [], Date.now());
+              await (server.authKind === "oauth"
+                ? repo.oauth.remove(id)
+                : repo.secrets.replace(id, [], Date.now()));
               // A watch already open would otherwise keep using the old one.
               this.stopWatch(id);
               return new Response(null, { status: 204, headers });

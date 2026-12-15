@@ -1,6 +1,7 @@
 import type { repositories, Secret, Server } from "@toolyard/db";
 import {
   type DownstreamCredential,
+  DownstreamError,
   type PinnedEgress,
   type WatchableDownstream,
   withDownstream,
@@ -53,6 +54,10 @@ export function staticCredential(
 }
 
 export type CredentialStatus = "not_required" | "missing" | "expired" | "set";
+const storedField = (authKind: Server["authKind"]) => (field: string) =>
+  authKind === "header"
+    ? field.startsWith(HEADER_FIELD)
+    : field === (authKind === "oauth" ? "oauth_access" : "bearer");
 /** Reports whether a server can authenticate, never the credential itself. */
 export function credentialStatus(
   server: Pick<Server, "authKind">,
@@ -60,12 +65,11 @@ export function credentialStatus(
   now: number,
 ): CredentialStatus {
   if (server.authKind === "none") return "not_required";
-  const stored = fields.find((secret) =>
-    server.authKind === "header"
-      ? secret.field.startsWith(HEADER_FIELD)
-      : secret.field === "bearer",
-  );
+  const matches = storedField(server.authKind);
+  const stored = fields.find((secret) => matches(secret.field));
   if (!stored) return "missing";
+  // An expired access token renews itself while there is a refresh token.
+  if (fields.some((secret) => secret.field === "oauth_refresh")) return "set";
   return stored.expiresAt !== null && stored.expiresAt <= now
     ? "expired"
     : "set";
@@ -77,7 +81,13 @@ export interface ConnectionOptions {
   readonly keyring: Keyring;
   readonly egress: PinnedEgress;
   readonly signal: AbortSignal;
+  /** Asks the registry object for a newer access token than the one last updated at
+   * `seen`. True once D1 holds one.
+   */
+  readonly refresh: (serverId: string, seen: number) => Promise<boolean>;
 }
+/** Refresh this long before expiry, so a token doesn't die on its way there. */
+const REFRESH_MARGIN_MS = 30_000;
 export interface Connection {
   readonly remote: WatchableDownstream;
   /** The endpoint the credential was read with; may be newer than the caller's. */
@@ -90,6 +100,9 @@ export interface Connection {
  * The endpoint and its secrets come from a single read. Reading them apart would
  * let an endpoint change land in between, and send the new host's credential to
  * the old one.
+ *
+ * For OAuth servers, `operation` runs a second time if the server answered 401 and a
+ * newer token could be had. A 401 means the request was refused, not performed.
  */
 export async function connectServer<T>(
   serverId: string,
@@ -97,47 +110,84 @@ export async function connectServer<T>(
   operation: (connection: Connection) => Promise<T>,
 ): Promise<T> {
   const { repo, workspaceId, keyring, egress, signal } = options;
-  const { server, secrets } = await repo.secrets.snapshot(serverId);
-  if (!server?.enabled || server.transport !== "http" || !server.url)
-    throw new Error("server_unavailable");
-  const url = server.url;
-  const run = (credential?: DownstreamCredential, secret?: Secret) =>
-    withDownstream(
-      { url, signal, egress, ...(credential ? { credential } : {}) },
-      (remote) =>
-        operation({
-          remote,
-          server,
-          version: JSON.stringify([
-            server.id,
-            url,
-            secret?.keyVersion ?? null,
-            secret?.updatedAt ?? null,
-          ]),
-        }),
-    );
-  const status = credentialStatus(server, secrets, Date.now());
-  if (status === "not_required") return run();
-  const secret = secrets.find((entry) =>
-    server.authKind === "bearer"
-      ? entry.field === "bearer"
-      : server.authKind === "header" && entry.field.startsWith(HEADER_FIELD),
-  );
-  if (status !== "set" || !secret) throw new Error("credential_unavailable");
-  const bytes = await vault(keyring).open(
-    { workspaceId, serverId, field: secret.field },
+  async function load() {
+    const { server, secrets } = await repo.secrets.snapshot(serverId);
+    if (!server?.enabled || server.transport !== "http" || !server.url)
+      throw new Error("server_unavailable");
+    const matches = storedField(server.authKind);
+    return {
+      server,
+      url: server.url,
+      secret:
+        server.authKind === "none"
+          ? undefined
+          : secrets.find((entry) => matches(entry.field)),
+    };
+  }
+  async function attempt({
+    server,
+    url,
     secret,
-  );
-  try {
-    const value = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    return await run(
-      secret.field === "bearer"
-        ? { header: "Authorization", value: `Bearer ${value}` }
-        : { header: secret.field.slice(HEADER_FIELD.length), value },
+  }: Awaited<ReturnType<typeof load>>): Promise<T> {
+    const run = (credential?: DownstreamCredential) =>
+      withDownstream(
+        { url, signal, egress, ...(credential ? { credential } : {}) },
+        (remote) =>
+          operation({
+            remote,
+            server,
+            version: JSON.stringify([
+              server.id,
+              url,
+              secret?.keyVersion ?? null,
+              secret?.updatedAt ?? null,
+            ]),
+          }),
+      );
+    if (server.authKind === "none") return run();
+    if (
+      !secret ||
+      (secret.expiresAt !== null && secret.expiresAt <= Date.now())
+    )
+      throw new Error("credential_unavailable");
+    const bytes = await vault(keyring).open(
+      { workspaceId, serverId, field: secret.field },
       secret,
     );
-  } finally {
-    bytes.fill(0);
+    try {
+      const value = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      return await run(
+        server.authKind === "header"
+          ? { header: secret.field.slice(HEADER_FIELD.length), value }
+          : { header: "Authorization", value: `Bearer ${value}` },
+      );
+    } finally {
+      bytes.fill(0);
+    }
+  }
+  let loaded = await load();
+  const { secret } = loaded;
+  if (loaded.server.authKind !== "oauth" || !secret) return attempt(loaded);
+  let refreshed = false;
+  if (
+    secret.expiresAt !== null &&
+    secret.expiresAt - REFRESH_MARGIN_MS <= Date.now()
+  ) {
+    refreshed = await options.refresh(serverId, secret.updatedAt);
+    // If that failed, the current token may still have a few seconds in it.
+    if (refreshed) loaded = await load();
+  }
+  try {
+    return await attempt(loaded);
+  } catch (error) {
+    if (
+      refreshed ||
+      !(error instanceof DownstreamError) ||
+      error.code !== "unauthorized" ||
+      !(await options.refresh(serverId, secret.updatedAt))
+    )
+      throw error;
+    return attempt(await load());
   }
 }
 

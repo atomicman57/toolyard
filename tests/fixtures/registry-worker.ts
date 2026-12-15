@@ -24,6 +24,7 @@ export class TestRegistryCoordinator extends RegistryCoordinator {
           ),
       },
       egress: syntheticEgress(env.DOWNSTREAM),
+      publicOrigin: "https://gateway.test",
     };
   }
 }

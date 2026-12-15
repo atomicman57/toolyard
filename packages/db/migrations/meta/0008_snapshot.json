@@ -1,0 +1,1094 @@
+{
+  "version": "6",
+  "dialect": "sqlite",
+  "id": "88752b94-7c1c-4e4f-9053-a73e699b8d91",
+  "prevId": "4ed801e2-cf1a-4ea0-bb61-c219b28acd5a",
+  "tables": {
+    "agent_key_events": {
+      "name": "agent_key_events",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "agent_id": {
+          "name": "agent_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "event": {
+          "name": "event",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "key_prefix": {
+          "name": "key_prefix",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "at": {
+          "name": "at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "agent_key_events_agent": {
+          "name": "agent_key_events_agent",
+          "columns": ["workspace_id", "agent_id", "at"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "agent_key_events_workspace_id_agent_id_agents_workspace_id_id_fk": {
+          "name": "agent_key_events_workspace_id_agent_id_agents_workspace_id_id_fk",
+          "tableFrom": "agent_key_events",
+          "tableTo": "agents",
+          "columnsFrom": ["workspace_id", "agent_id"],
+          "columnsTo": ["workspace_id", "id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "agent_key_events_workspace_id_id_pk": {
+          "columns": ["workspace_id", "id"],
+          "name": "agent_key_events_workspace_id_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "key_event": {
+          "name": "key_event",
+          "value": "\"agent_key_events\".\"event\" in ('issued','rotated','revoked')"
+        }
+      }
+    },
+    "agent_profiles": {
+      "name": "agent_profiles",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "agent_id": {
+          "name": "agent_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "profile_id": {
+          "name": "profile_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "agent_profiles_profile": {
+          "name": "agent_profiles_profile",
+          "columns": ["workspace_id", "profile_id"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "agent_profiles_workspace_id_agent_id_agents_workspace_id_id_fk": {
+          "name": "agent_profiles_workspace_id_agent_id_agents_workspace_id_id_fk",
+          "tableFrom": "agent_profiles",
+          "tableTo": "agents",
+          "columnsFrom": ["workspace_id", "agent_id"],
+          "columnsTo": ["workspace_id", "id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "agent_profiles_workspace_id_profile_id_profiles_workspace_id_id_fk": {
+          "name": "agent_profiles_workspace_id_profile_id_profiles_workspace_id_id_fk",
+          "tableFrom": "agent_profiles",
+          "tableTo": "profiles",
+          "columnsFrom": ["workspace_id", "profile_id"],
+          "columnsTo": ["workspace_id", "id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "agent_profiles_workspace_id_agent_id_profile_id_pk": {
+          "columns": ["workspace_id", "agent_id", "profile_id"],
+          "name": "agent_profiles_workspace_id_agent_id_profile_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "agents": {
+      "name": "agents",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "key_hash": {
+          "name": "key_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "key_prefix": {
+          "name": "key_prefix",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "agents_workspace_id_key_hash_unique": {
+          "name": "agents_workspace_id_key_hash_unique",
+          "columns": ["workspace_id", "key_hash"],
+          "isUnique": true
+        }
+      },
+      "foreignKeys": {
+        "agents_workspace_id_workspaces_id_fk": {
+          "name": "agents_workspace_id_workspaces_id_fk",
+          "tableFrom": "agents",
+          "tableTo": "workspaces",
+          "columnsFrom": ["workspace_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "agents_workspace_id_id_pk": {
+          "columns": ["workspace_id", "id"],
+          "name": "agents_workspace_id_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "agents_prefix": {
+          "name": "agents_prefix",
+          "value": "length(\"agents\".\"key_prefix\") = 12"
+        },
+        "agents_hash": {
+          "name": "agents_hash",
+          "value": "length(\"agents\".\"key_hash\") = 64 and \"agents\".\"key_hash\" not glob '*[^0-9a-f]*'"
+        }
+      }
+    },
+    "oauth_connections": {
+      "name": "oauth_connections",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "server_id": {
+          "name": "server_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "issuer": {
+          "name": "issuer",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "token_endpoint": {
+          "name": "token_endpoint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "token_auth_method": {
+          "name": "token_auth_method",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "client_id": {
+          "name": "client_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "registration": {
+          "name": "registration",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "resource": {
+          "name": "resource",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "connected_at": {
+          "name": "connected_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "oauth_connections_workspace_id_server_id_servers_workspace_id_id_fk": {
+          "name": "oauth_connections_workspace_id_server_id_servers_workspace_id_id_fk",
+          "tableFrom": "oauth_connections",
+          "tableTo": "servers",
+          "columnsFrom": ["workspace_id", "server_id"],
+          "columnsTo": ["workspace_id", "id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "oauth_connections_workspace_id_server_id_pk": {
+          "columns": ["workspace_id", "server_id"],
+          "name": "oauth_connections_workspace_id_server_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "oauth_connection_method": {
+          "name": "oauth_connection_method",
+          "value": "\"oauth_connections\".\"token_auth_method\" in ('none','client_secret_basic','client_secret_post')"
+        },
+        "oauth_connection_registration": {
+          "name": "oauth_connection_registration",
+          "value": "\"oauth_connections\".\"registration\" in ('static','metadata','dynamic')"
+        },
+        "oauth_connection_https": {
+          "name": "oauth_connection_https",
+          "value": "\"oauth_connections\".\"issuer\" like 'https://%' and \"oauth_connections\".\"token_endpoint\" like 'https://%'"
+        }
+      }
+    },
+    "owner_sessions": {
+      "name": "owner_sessions",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "id_hash": {
+          "name": "id_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "credential_id": {
+          "name": "credential_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "owner_sessions_workspace_id_workspaces_id_fk": {
+          "name": "owner_sessions_workspace_id_workspaces_id_fk",
+          "tableFrom": "owner_sessions",
+          "tableTo": "workspaces",
+          "columnsFrom": ["workspace_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "owner_sessions_workspace_id_id_hash_pk": {
+          "columns": ["workspace_id", "id_hash"],
+          "name": "owner_sessions_workspace_id_id_hash_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "owner_session_hash": {
+          "name": "owner_session_hash",
+          "value": "length(\"owner_sessions\".\"id_hash\") = 64 and \"owner_sessions\".\"id_hash\" not glob '*[^0-9a-f]*'"
+        }
+      }
+    },
+    "profile_rules": {
+      "name": "profile_rules",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "profile_id": {
+          "name": "profile_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "server_glob": {
+          "name": "server_glob",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "tool_glob": {
+          "name": "tool_glob",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "effect": {
+          "name": "effect",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "priority": {
+          "name": "priority",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "profile_rules_workspace_id_profile_id_profiles_workspace_id_id_fk": {
+          "name": "profile_rules_workspace_id_profile_id_profiles_workspace_id_id_fk",
+          "tableFrom": "profile_rules",
+          "tableTo": "profiles",
+          "columnsFrom": ["workspace_id", "profile_id"],
+          "columnsTo": ["workspace_id", "id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "profile_rules_workspace_id_profile_id_id_pk": {
+          "columns": ["workspace_id", "profile_id", "id"],
+          "name": "profile_rules_workspace_id_profile_id_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "rule_effect": {
+          "name": "rule_effect",
+          "value": "\"profile_rules\".\"effect\" in ('allow','deny','approve')"
+        },
+        "rule_priority": {
+          "name": "rule_priority",
+          "value": "\"profile_rules\".\"priority\" between 0 and 1000 and typeof(\"profile_rules\".\"priority\") = 'integer'"
+        }
+      }
+    },
+    "profiles": {
+      "name": "profiles",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "profiles_workspace_id_name_unique": {
+          "name": "profiles_workspace_id_name_unique",
+          "columns": ["workspace_id", "name"],
+          "isUnique": true
+        }
+      },
+      "foreignKeys": {
+        "profiles_workspace_id_workspaces_id_fk": {
+          "name": "profiles_workspace_id_workspaces_id_fk",
+          "tableFrom": "profiles",
+          "tableTo": "workspaces",
+          "columnsFrom": ["workspace_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "profiles_workspace_id_id_pk": {
+          "columns": ["workspace_id", "id"],
+          "name": "profiles_workspace_id_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "secrets": {
+      "name": "secrets",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "server_id": {
+          "name": "server_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "field": {
+          "name": "field",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "ciphertext": {
+          "name": "ciphertext",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "iv": {
+          "name": "iv",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "wrapped_dek": {
+          "name": "wrapped_dek",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "wrap_iv": {
+          "name": "wrap_iv",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "key_version": {
+          "name": "key_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "rotated_at": {
+          "name": "rotated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "secrets_workspace_id_server_id_servers_workspace_id_id_fk": {
+          "name": "secrets_workspace_id_server_id_servers_workspace_id_id_fk",
+          "tableFrom": "secrets",
+          "tableTo": "servers",
+          "columnsFrom": ["workspace_id", "server_id"],
+          "columnsTo": ["workspace_id", "id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "secrets_workspace_id_server_id_field_pk": {
+          "columns": ["workspace_id", "server_id", "field"],
+          "name": "secrets_workspace_id_server_id_field_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "secrets_ciphertext_blob": {
+          "name": "secrets_ciphertext_blob",
+          "value": "typeof(\"secrets\".\"ciphertext\") = 'blob'"
+        },
+        "secrets_key_version": {
+          "name": "secrets_key_version",
+          "value": "\"secrets\".\"key_version\" > 0"
+        },
+        "secrets_iv_length": {
+          "name": "secrets_iv_length",
+          "value": "typeof(\"secrets\".\"iv\") = 'blob' and length(\"secrets\".\"iv\") = 12"
+        },
+        "secrets_wrap_iv_length": {
+          "name": "secrets_wrap_iv_length",
+          "value": "typeof(\"secrets\".\"wrap_iv\") = 'blob' and length(\"secrets\".\"wrap_iv\") = 12"
+        },
+        "secrets_wrapped_dek_length": {
+          "name": "secrets_wrapped_dek_length",
+          "value": "typeof(\"secrets\".\"wrapped_dek\") = 'blob' and length(\"secrets\".\"wrapped_dek\") = 48"
+        }
+      }
+    },
+    "server_health": {
+      "name": "server_health",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "server_id": {
+          "name": "server_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "failures": {
+          "name": "failures",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "checked_at": {
+          "name": "checked_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "open_until": {
+          "name": "open_until",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "server_health_workspace_id_server_id_servers_workspace_id_id_fk": {
+          "name": "server_health_workspace_id_server_id_servers_workspace_id_id_fk",
+          "tableFrom": "server_health",
+          "tableTo": "servers",
+          "columnsFrom": ["workspace_id", "server_id"],
+          "columnsTo": ["workspace_id", "id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "server_health_workspace_id_server_id_pk": {
+          "columns": ["workspace_id", "server_id"],
+          "name": "server_health_workspace_id_server_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "health_status": {
+          "name": "health_status",
+          "value": "\"server_health\".\"status\" in ('up','degraded','down')"
+        },
+        "health_failures": {
+          "name": "health_failures",
+          "value": "\"server_health\".\"failures\" >= 0"
+        }
+      }
+    },
+    "servers": {
+      "name": "servers",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "slug": {
+          "name": "slug",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "display_name": {
+          "name": "display_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "transport": {
+          "name": "transport",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "url": {
+          "name": "url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "connector_id": {
+          "name": "connector_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "auth_kind": {
+          "name": "auth_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "enabled": {
+          "name": "enabled",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "servers_workspace_id_slug_unique": {
+          "name": "servers_workspace_id_slug_unique",
+          "columns": ["workspace_id", "slug"],
+          "isUnique": true
+        }
+      },
+      "foreignKeys": {
+        "servers_workspace_id_workspaces_id_fk": {
+          "name": "servers_workspace_id_workspaces_id_fk",
+          "tableFrom": "servers",
+          "tableTo": "workspaces",
+          "columnsFrom": ["workspace_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "servers_workspace_id_id_pk": {
+          "columns": ["workspace_id", "id"],
+          "name": "servers_workspace_id_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "servers_transport": {
+          "name": "servers_transport",
+          "value": "\"servers\".\"transport\" in ('http','connector')"
+        },
+        "servers_auth_kind": {
+          "name": "servers_auth_kind",
+          "value": "\"servers\".\"auth_kind\" in ('none','bearer','header','oauth')"
+        },
+        "servers_https": {
+          "name": "servers_https",
+          "value": "\"servers\".\"url\" is null or \"servers\".\"url\" like 'https://%'"
+        },
+        "servers_enabled": {
+          "name": "servers_enabled",
+          "value": "\"servers\".\"enabled\" in (0,1)"
+        },
+        "servers_endpoint": {
+          "name": "servers_endpoint",
+          "value": "(\"servers\".\"transport\" = 'http' and \"servers\".\"url\" is not null and \"servers\".\"connector_id\" is null) or (\"servers\".\"transport\" = 'connector' and \"servers\".\"url\" is null and \"servers\".\"connector_id\" is not null)"
+        }
+      }
+    },
+    "tool_catalog": {
+      "name": "tool_catalog",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "server_id": {
+          "name": "server_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "fingerprint": {
+          "name": "fingerprint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "definition": {
+          "name": "definition",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "approved_fingerprint": {
+          "name": "approved_fingerprint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "approved_definition": {
+          "name": "approved_definition",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "tool_catalog_workspace_id_server_id_servers_workspace_id_id_fk": {
+          "name": "tool_catalog_workspace_id_server_id_servers_workspace_id_id_fk",
+          "tableFrom": "tool_catalog",
+          "tableTo": "servers",
+          "columnsFrom": ["workspace_id", "server_id"],
+          "columnsTo": ["workspace_id", "id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "tool_catalog_workspace_id_server_id_name_pk": {
+          "columns": ["workspace_id", "server_id", "name"],
+          "name": "tool_catalog_workspace_id_server_id_name_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "tool_risks": {
+      "name": "tool_risks",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "server_id": {
+          "name": "server_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "risk": {
+          "name": "risk",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "tool_risks_workspace_id_server_id_servers_workspace_id_id_fk": {
+          "name": "tool_risks_workspace_id_server_id_servers_workspace_id_id_fk",
+          "tableFrom": "tool_risks",
+          "tableTo": "servers",
+          "columnsFrom": ["workspace_id", "server_id"],
+          "columnsTo": ["workspace_id", "id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "tool_risks_workspace_id_server_id_name_pk": {
+          "columns": ["workspace_id", "server_id", "name"],
+          "name": "tool_risks_workspace_id_server_id_name_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "tool_risk": {
+          "name": "tool_risk",
+          "value": "\"tool_risks\".\"risk\" in ('read','write','destructive','money','message')"
+        }
+      }
+    },
+    "tool_versions": {
+      "name": "tool_versions",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "server_id": {
+          "name": "server_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "fingerprint": {
+          "name": "fingerprint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "definition": {
+          "name": "definition",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "observed_at": {
+          "name": "observed_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "tool_versions_workspace_id_server_id_servers_workspace_id_id_fk": {
+          "name": "tool_versions_workspace_id_server_id_servers_workspace_id_id_fk",
+          "tableFrom": "tool_versions",
+          "tableTo": "servers",
+          "columnsFrom": ["workspace_id", "server_id"],
+          "columnsTo": ["workspace_id", "id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "tool_versions_workspace_id_server_id_name_fingerprint_pk": {
+          "columns": ["workspace_id", "server_id", "name", "fingerprint"],
+          "name": "tool_versions_workspace_id_server_id_name_fingerprint_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "workspaces": {
+      "name": "workspaces",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    }
+  },
+  "views": {},
+  "enums": {},
+  "_meta": {
+    "schemas": {},
+    "tables": {},
+    "columns": {}
+  },
+  "internal": {
+    "indexes": {}
+  }
+}
