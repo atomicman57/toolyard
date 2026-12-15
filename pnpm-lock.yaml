@@ -249,6 +249,9 @@ importers:
 
   apps/gateway:
     dependencies:
+      '@cloudflare/workers-oauth-provider':
+        specifier: 1.4.2
+        version: 1.4.2
       '@modelcontextprotocol/server':
         specifier: 2.4.0
         version: 2.4.0
@@ -607,6 +610,9 @@ packages:
     engines: {node: '>=16'}
     cpu: [x64]
     os: [win32]
+
+  '@cloudflare/workers-oauth-provider@1.4.2':
+    resolution: {integrity: sha512-ftx1R3/q9QfFE0HkVB0IAKF1cYegd65UPPb1CKMwaTih4K3EJZVEaRxT1x63FEPcOoc0aec3xTKcwVXoCQcWCg==}
 
   '@cloudflare/workers-types@5.20261210.1':
     resolution: {integrity: sha512-Vd0mQBI15mjxeXNt8Md6pALkdVQmVoMzN96TEFQscaku8O//kbYFBQI9KDLMPFNZs2sEFutGhwWgYiS0sfgsGg==}
@@ -2958,6 +2964,8 @@ snapshots:
 
   '@cloudflare/workerd-windows-64@1.20261208.1':
     optional: true
+
+  '@cloudflare/workers-oauth-provider@1.4.2': {}
 
   '@cloudflare/workers-types@5.20261210.1': {}
 

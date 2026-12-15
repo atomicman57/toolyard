@@ -6,6 +6,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type {
   D1Database,
   DurableObjectNamespace,
+  KVNamespace,
 } from "@cloudflare/workers-types";
 import {
   INVALID_PARAMS,
@@ -34,6 +35,7 @@ import type { Keyring } from "@toolyard/vault";
 import { createMcpHandler } from "agents/mcp/server";
 import { type Context, Hono } from "hono";
 import ipaddr from "ipaddr.js";
+import type { AgentOAuth, OAuthBindings } from "./agent-oauth";
 import { boundedBody } from "./body";
 import { connectServer } from "./credentials";
 import { registryRequest } from "./registry";
@@ -45,6 +47,8 @@ export interface RateLimiter {
 export interface GatewayBindings {
   DB: D1Database;
   REGISTRY?: DurableObjectNamespace;
+  /** Clients, grants and token hashes; required once `oauth` is composed. */
+  OAUTH_KV?: KVNamespace;
   /** Every request, before D1: bounds database reads per client network. */
   CLIENT_LIMITER: RateLimiter;
   /** Strict: charged only by missing, malformed or rejected credentials. */
@@ -65,6 +69,8 @@ export interface GatewayDependencies {
    * which bindings happen to exist.
    */
   readonly registry?: { readonly core: RegistryCore };
+  /** OAuth 2.1 sign-in for agents, beside API keys. Without it only keys work. */
+  readonly oauth?: AgentOAuth;
   readonly authenticateAdmin?: (
     request: Request,
     env: GatewayBindings,
@@ -102,6 +108,15 @@ export function apiKey(authorization: string | undefined): string | undefined {
     /^ty_(?:test|live)_[A-Za-z0-9_-]{43}$/.test(key)
     ? key
     : undefined;
+}
+/** An OAuth access token. Never called for text shaped like an API key, so a
+ * mistyped key isn't looked up as a token.
+ */
+function accessToken(authorization: string | undefined): string | undefined {
+  const token = /^bearer ([A-Za-z0-9._~+/:=-]{16,512})$/i.exec(
+    authorization ?? "",
+  )?.[1];
+  return token?.startsWith("ty_") ? undefined : token;
 }
 /** Core is injected so tests can observe decisions. There is no fallback policy. */
 export function createGateway(dependencies: GatewayDependencies) {
@@ -328,6 +343,11 @@ export function createGateway(dependencies: GatewayDependencies) {
     });
     return server;
   });
+  const { oauth } = dependencies;
+  const oauthBindings = (env: GatewayBindings): OAuthBindings => {
+    if (!env.OAUTH_KV) throw new Error("OAuth storage unavailable");
+    return { OAUTH_KV: env.OAUTH_KV };
+  };
   const app = new Hono<{ Bindings: GatewayBindings }>();
   app.onError(() =>
     Response.json(
@@ -339,11 +359,20 @@ export function createGateway(dependencies: GatewayDependencies) {
     context.json({ error: "rate_limited" }, 429, {
       "Retry-After": String(RATE_LIMIT_PERIOD_SECONDS),
     });
-  const unauthorized = async (context: GatewayContext, bucket: string) =>
+  const unauthorized = async (
+    context: GatewayContext,
+    bucket: string,
+    error?: "invalid_token" | "insufficient_scope",
+  ) =>
     (await context.env.AUTH_LIMITER.limit({ key: bucket })).success
-      ? context.json({ error: "unauthorized" }, 401, {
-          "WWW-Authenticate": 'Bearer realm="toolyard"',
-        })
+      ? context.json(
+          { error: error === "insufficient_scope" ? error : "unauthorized" },
+          error === "insufficient_scope" ? 403 : 401,
+          {
+            "WWW-Authenticate":
+              oauth?.challenge(error) ?? 'Bearer realm="toolyard"',
+          },
+        )
       : limited(context);
   /** Per-client buckets shared by /mcp and /admin; undefined means refuse. */
   function clientKey(context: GatewayContext): string | undefined {
@@ -385,14 +414,99 @@ export function createGateway(dependencies: GatewayDependencies) {
     if (body && new TextEncoder().encode(body).length > MAX_ARGUMENT_BYTES)
       return context.json({ error: "body_too_large" }, 413);
     const path = new URL(context.req.url).pathname.slice("/admin".length);
-    return registryRequest(
+    const [, agentId, resource, grantId] =
+      /^\/agents\/([a-zA-Z0-9-]{1,64})\/(grants|revoke)(?:\/([a-zA-Z0-9_-]{1,128}))?$/.exec(
+        path,
+      ) ?? [];
+    if (oauth && agentId && resource === "grants") {
+      const env = oauthBindings(context.env);
+      if (context.req.method === "GET" && !grantId)
+        return context.json(await oauth.grants.list(agentId, env));
+      if (context.req.method === "DELETE" && grantId) {
+        await oauth.grants.revoke(agentId, grantId, env);
+        return context.body(null, 204);
+      }
+      return context.json({ error: "not_found" }, 404);
+    }
+    const response = await registryRequest(
       context.env.REGISTRY,
       scope.workspaceId,
       path,
       context.req.method,
       body,
     );
+    if (oauth && agentId && resource === "revoke" && response.ok) {
+      // Every request re-checks the agent in D1, so access has already ended. This
+      // only clears what is left in KV, and expiry would do it later anyway.
+      const env = oauthBindings(context.env);
+      for (const grant of await oauth.grants.list(agentId, env))
+        await oauth.grants.revoke(agentId, grant.id, env);
+    }
+    return response;
   });
+  if (oauth) {
+    const metadata = "/.well-known/oauth-protected-resource";
+    /** Every public OAuth route spends the per-client budget before any storage. */
+    const admit = async (context: GatewayContext) => {
+      const bucket = clientKey(context);
+      if (!bucket)
+        return context.json({ error: "client_address_unavailable" }, 503);
+      return (await context.env.CLIENT_LIMITER.limit({ key: bucket })).success
+        ? bucket
+        : limited(context);
+    };
+    for (const path of [metadata, `${metadata}/mcp`])
+      app.get(path, async (context) => {
+        const admitted = await admit(context);
+        return typeof admitted === "string"
+          ? oauth.protectedResource()
+          : admitted;
+      });
+    app.all("/authorize", async (context) => {
+      const admitted = await admit(context);
+      return typeof admitted === "string"
+        ? oauth.authorize(
+            context.req.raw,
+            oauthBindings(context.env),
+            repositories(context.env.DB, dependencies.scope),
+          )
+        : admitted;
+    });
+    app.all("/sign-in", async (context) => {
+      const admitted = await admit(context);
+      if (typeof admitted !== "string") return admitted;
+      const { failed, response } = await oauth.signIn(
+        context.req.raw,
+        repositories(context.env.DB, dependencies.scope),
+      );
+      return failed &&
+        !(await context.env.AUTH_LIMITER.limit({ key: admitted })).success
+        ? limited(context)
+        : response;
+    });
+    for (const path of [
+      "/.well-known/oauth-authorization-server",
+      "/oauth/token",
+      "/oauth/register",
+    ])
+      app.all(path, async (context) => {
+        const admitted = await admit(context);
+        if (typeof admitted !== "string") return admitted;
+        // Anyone may register, and each registration is stored, so it spends the
+        // strict budget.
+        if (
+          path === "/oauth/register" &&
+          context.req.method === "POST" &&
+          !(await context.env.AUTH_LIMITER.limit({ key: admitted })).success
+        )
+          return limited(context);
+        return oauth.protocol(
+          context.req.raw,
+          oauthBindings(context.env),
+          context.executionCtx as Parameters<typeof oauth.protocol>[2],
+        );
+      });
+  }
   app.all("/mcp", async (context) => {
     context.header("Cache-Control", "no-store");
     // Cloudflare always sets CF-Connecting-IP; self-hosted proxies must overwrite it.
@@ -405,11 +519,24 @@ export function createGateway(dependencies: GatewayDependencies) {
     // attacker-controlled bearer: rotating unknown keys must not bypass this budget.
     if (!(await context.env.CLIENT_LIMITER.limit({ key: bucket })).success)
       return limited(context);
-    const key = apiKey(context.req.header("Authorization"));
-    if (!key) return unauthorized(context, bucket);
+    const authorization = context.req.header("Authorization");
+    const key = apiKey(authorization);
+    const token = key || !oauth ? undefined : accessToken(authorization);
+    if (!key && !token) return unauthorized(context, bucket);
     const repo = repositories(context.env.DB, dependencies.scope);
-    const agent = await repo.agents.authenticate(await hashApiKey(key));
-    if (!agent) return unauthorized(context, bucket);
+    let agent: Awaited<ReturnType<typeof repo.agents.get>>;
+    if (key) agent = await repo.agents.authenticate(await hashApiKey(key));
+    else if (oauth && token) {
+      const result = await oauth.authenticate(
+        token,
+        oauthBindings(context.env),
+      );
+      if (typeof result === "string")
+        return unauthorized(context, bucket, result);
+      agent = await repo.agents.get(result.agentId);
+    }
+    if (!agent || agent.revokedAt !== null)
+      return unauthorized(context, bucket, token ? "invalid_token" : undefined);
     if (
       !(
         await context.env.AGENT_LIMITER.limit({
@@ -418,7 +545,6 @@ export function createGateway(dependencies: GatewayDependencies) {
       ).success
     )
       return limited(context);
-    // TODO(#3): OAuth authentication joins here, independently of the admin session.
     let rpc:
       | {
           method?: unknown;

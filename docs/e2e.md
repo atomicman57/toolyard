@@ -39,6 +39,9 @@ proves that capture is active.
   restores it.
 - **Agent keys:** rotation stops the old key at once; revocation applies to the
   next request.
+- **OAuth sign-in:** an SDK client discovers the gateway, registers, waits for the
+  owner's consent and calls a tool, until its agent is revoked. The browser is a
+  small cookie jar that reads the real pages.
 - **Rate limits:** a real local workerd binding allows two requests and rejects
   the third. Exhausted client and agent budgets answer 429 with `Retry-After`.
   A missing or throwing limiter answers 503. Fault injection is test-only, and the
@@ -47,6 +50,8 @@ proves that capture is active.
   its stored URL is replaced with a private and a metadata IP. Both calls fail with
   `Downstream unavailable`, and the mock upstream's request counter doesn't move.
   A redirect to a private address is refused before a second dial.
+- **Containment:** the gateway's own `fetch` is answered by the suite, which fails if
+  anything asked for an address it doesn't serve.
 - **Production entry:** still 503 with `no-store`.
 
 Naming, fingerprints and policy are the real `@toolyard/core`. The egress adapter,
@@ -60,7 +65,7 @@ workerd to confirm that it refuses every request.
 
 ```text
 Test Files  1 passed (1)
-     Tests  16 passed (16)
+     Tests  N passed (N)
 ```
 
 CI runs this command in a dedicated `e2e` job. Ordinary `pnpm test` runs the

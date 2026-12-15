@@ -12,8 +12,8 @@ with no authentication, a bearer or a custom header.
 It lists/calls through the official SDK client, decrypting the downstream credential
 from the vault in memory, with no agent-token or client-metadata passthrough.
 Approval decisions remain hidden/fail closed pending owner issue
-[#4](https://github.com/atomicman57/toolyard/issues/4). OAuth is owner issue
-[#3](https://github.com/atomicman57/toolyard/issues/3).
+[#4](https://github.com/atomicman57/toolyard/issues/4). Agents authenticate with an
+API key or [OAuth 2.1](oauth.md).
 
 ## Executed checks
 
@@ -27,6 +27,7 @@ Cloudflare account is used. Test keys and downstream credentials are fake.
 | Agent SDK auto negotiation (2026-07-28)   | Sorted prefixed tools/list, private zero-TTL hint, tools/call                                         |
 | Agent SDK legacy negotiation (2025-11-25) | Same list/call through stateless legacy compatibility                                                 |
 | API keys                                  | Missing/malformed/unknown/other-workspace keys rejected; revocation affects next request              |
+| OAuth 2.1                                 | SDK client discovery, registration, metadata documents, PKCE, rotation, revocation and consent        |
 | Isolation                                 | Concurrent allowed/denied agents retain distinct request state; guessed/denied tools return not found |
 | Credential boundary                       | Fake downstream accepts only its own bearer; failure responses contain neither credential             |
 | Default Worker                            | 503 until a real core implementation is composed                                                      |
@@ -54,7 +55,8 @@ Initialization, ping, tools-list and DNS-rebinding checks have no expected-failu
 exemption. Results are written under `coverage/conformance` and uploaded with the
 existing CI coverage artifact. The SDK list/call tests are mandatory even where
 reference-fixture call scenarios are pinned. Connector/stdio, subscriptions,
-registry pinning, approvals, OAuth, audit and platform limits arrive separately.
+approvals, audit and platform limits arrive separately. The runner authenticates with
+an API key; OAuth is tested with the official SDK client instead.
 
 ## Version decision
 

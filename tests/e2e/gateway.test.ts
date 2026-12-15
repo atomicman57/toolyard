@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { guardedFetch } from "../../packages/proxy/src/index";
+import { oauthClient, ownerBrowser } from "../oauth-browser";
 import { e2eSandbox, UPSTREAM_SECRET } from "./support";
 
 let gateway: Awaited<ReturnType<typeof e2eSandbox>>;
@@ -137,6 +138,30 @@ describe("agent keys", () => {
   });
 });
 
+describe("OAuth sign-in", () => {
+  it("connects an SDK client after the owner consents, until the agent is revoked", async () => {
+    const agent = await gateway.issueAgent("OAuth client", echoOnly);
+    const app = oauthClient(gateway.sandbox);
+    const browser = ownerBrowser(gateway.sandbox);
+    const page = await browser.open(await app.begin());
+    const client = await app.finish(
+      await browser.decide(page, "approve", agent.id),
+    );
+    try {
+      expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(
+        ["demo__echo"],
+      );
+      const call = () =>
+        client.callTool({ name: "demo__echo", arguments: { message: "x" } });
+      expect((await call()).content).toEqual([{ type: "text", text: "x" }]);
+      await gateway.admin(`/agents/${agent.id}/revoke`);
+      await expect(call()).rejects.toThrow();
+    } finally {
+      await client.close();
+    }
+  });
+});
+
 describe("rate limits", () => {
   it("enforces a real local workerd budget of two requests", async () => {
     const agent = await gateway.issueAgent("Budgeted", echoOnly);
@@ -246,6 +271,10 @@ it("keeps the production entry closed", async () => {
   expect(response.status).toBe(503);
   expect(response.headers.get("Cache-Control")).toBe("no-store");
   expect(await response.json()).toEqual({ error: "core_contract_unavailable" });
+});
+
+it("reached nothing outside the sandbox", () => {
+  expect(gateway.sandbox.refused).toEqual([]);
 });
 
 /** Waits until the coordinator's upstream subscription is established. */

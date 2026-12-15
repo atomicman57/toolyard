@@ -50,6 +50,13 @@
       "when": 1797345327330,
       "tag": "0006_dazzling_bastion",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797346248109,
+      "tag": "0007_friendly_shooting_star",
+      "breakpoints": true
     }
   ]
 }
