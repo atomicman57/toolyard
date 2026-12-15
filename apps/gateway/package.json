@@ -24,6 +24,7 @@
     "agents": "0.36.2",
     "hono": "5.0.3",
     "ipaddr.js": "2.3.0",
-    "@toolyard/telemetry": "workspace:*"
+    "@toolyard/telemetry": "workspace:*",
+    "@simplewebauthn/server": "14.2.0"
   }
 }

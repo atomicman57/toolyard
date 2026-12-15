@@ -48,24 +48,34 @@ const attributes = "Path=/; Secure; HttpOnly; SameSite=Lax";
  * navigation from another site.
  */
 export function ownerSessions(owner: Owner, repo: ScopedRepositories) {
+  // Called only after trusted token or WebAuthn verification, never from a public
+  // handler without authentication. The session format stays shared with OAuth.
+  const create = async () => {
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(32)), (value) =>
+      value.toString(16).padStart(2, "0"),
+    ).join("");
+    const now = Date.now();
+    await repo.ownerSessions.create(
+      {
+        idHash: await hashApiKey(id),
+        credentialId: await owner.credentialId,
+        expiresAt: now + OWNER_SESSION_SECONDS * 1000,
+      },
+      now,
+    );
+    return `${OWNER_COOKIE}=${id}; Max-Age=${OWNER_SESSION_SECONDS}; ${attributes}`;
+  };
   return {
     /** Returns the Set-Cookie value for a correct token. */
     async open(token: string | undefined): Promise<string | undefined> {
       if (!(await owner.verify(token))) return undefined;
-      const id = Array.from(
-        crypto.getRandomValues(new Uint8Array(32)),
-        (value) => value.toString(16).padStart(2, "0"),
-      ).join("");
-      const now = Date.now();
-      await repo.ownerSessions.create(
-        {
-          idHash: await hashApiKey(id),
-          credentialId: await owner.credentialId,
-          expiresAt: now + OWNER_SESSION_SECONDS * 1000,
-        },
-        now,
-      );
-      return `${OWNER_COOKIE}=${id}; Max-Age=${OWNER_SESSION_SECONDS}; ${attributes}`;
+      return create();
+    },
+    create,
+    async close(request: Request): Promise<void> {
+      const id = cookie(request);
+      if (id && HASH.test(id))
+        await repo.ownerSessions.remove(await hashApiKey(id));
     },
     async active(request: Request): Promise<boolean> {
       const id = cookie(request);

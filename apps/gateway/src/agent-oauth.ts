@@ -94,7 +94,9 @@ export function agentOAuth(options: AgentOAuthOptions) {
     if (!next?.startsWith("/")) return undefined;
     const url = new URL(next, issuer);
     return url.origin === issuer &&
-      (url.pathname === "/authorize" || url.pathname === CALLBACK_PATH)
+      (url.pathname === "/authorize" ||
+        url.pathname === CALLBACK_PATH ||
+        url.pathname === "/enroll")
       ? `${url.pathname}${url.search}`
       : undefined;
   }

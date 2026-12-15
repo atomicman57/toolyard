@@ -33,7 +33,9 @@
     "typescript": "7.0.2",
     "typescript-api": "npm:typescript@5.9.3",
     "vitest": "5.1.2",
-    "wrangler": "4.173.1"
+    "wrangler": "4.173.1",
+    "@playwright/test": "1.66.0",
+    "@simplewebauthn/browser": "14.2.0"
   },
   "type": "module",
   "license": "MIT"

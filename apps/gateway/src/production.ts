@@ -7,6 +7,7 @@ import { agentOAuth } from "./agent-oauth";
 import { createGateway, type GatewayBindings } from "./app";
 import type { EventBindings } from "./events";
 import { ownerCredential } from "./owner";
+import { ownerPasskeys } from "./passkeys";
 import type { RegistryBindings } from "./registry";
 export interface ProductionBindings
   extends Omit<GatewayBindings, "REGISTRY">,
@@ -112,6 +113,7 @@ export function productionGateway(env: ProductionBindings) {
     egress: productionEgress,
     registry: { core },
     approvals: {},
+    ownerRoutes: ownerPasskeys(publicOrigin, owner, scope.workspaceId),
     audit: true,
     toolLimits: true,
     oauth: agentOAuth({

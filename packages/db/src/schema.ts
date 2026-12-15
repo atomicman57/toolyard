@@ -388,3 +388,38 @@ export const devices = sqliteTable(
     check("device_hash", sql`length(${t.tokenHash}) = 64`),
   ],
 );
+
+export const ownerPasskeys = sqliteTable(
+  "owner_passkeys",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id),
+    id: text("id").notNull(),
+    credentialId: text("credential_id").notNull(),
+    publicKey: binary("public_key").notNull(),
+    counter: integer("counter").notNull(),
+    transports: text("transports").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.id] })],
+);
+export const ownerChallenges = sqliteTable(
+  "owner_challenges",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id),
+    idHash: text("id_hash").notNull(),
+    credentialId: text("credential_id").notNull(),
+    challenge: text("challenge").notNull(),
+    purpose: text("purpose").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.idHash] }),
+    check(
+      "challenge_purpose",
+      sql`${t.purpose} in ('registration','authentication')`,
+    ),
+  ],
+);

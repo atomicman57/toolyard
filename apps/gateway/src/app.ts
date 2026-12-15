@@ -94,6 +94,10 @@ export interface GatewayDependencies {
   readonly registry?: { readonly core: RegistryCore };
   /** OAuth 2.1 sign-in for agents, beside API keys. Without it only keys work. */
   readonly oauth?: AgentOAuth;
+  readonly ownerRoutes?: (
+    request: Request,
+    repo: ReturnType<typeof repositories>,
+  ) => Promise<Response>;
   readonly audit?: boolean;
   readonly toolLimits?: boolean;
   readonly approvals?: { readonly holdMs?: number };
@@ -654,6 +658,22 @@ export function createGateway(dependencies: GatewayDependencies) {
     const client = clientBucket(context.req.header("CF-Connecting-IP"));
     return client && `${dependencies.scope.workspaceId}:${client}`;
   }
+  app.all("/owner/*", async (context) => {
+    const bucket = clientKey(context);
+    if (!bucket || !dependencies.ownerRoutes)
+      return context.json({ error: "owner_unavailable" }, 503);
+    if (
+      !(await context.env.CLIENT_LIMITER.limit({ key: bucket })).success ||
+      (new URL(context.req.url).pathname.startsWith("/owner/authentication/") &&
+        !(await context.env.AUTH_LIMITER.limit({ key: `${bucket}:owner` }))
+          .success)
+    )
+      return limited(context);
+    return dependencies.ownerRoutes(
+      context.req.raw,
+      repositories(context.env.DB, dependencies.scope),
+    );
+  });
   app.get("/connectors/:device", async (context) => {
     const bucket = clientKey(context);
     if (!bucket || !context.env.CONNECTORS)

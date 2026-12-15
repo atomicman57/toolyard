@@ -1,5 +1,6 @@
 import { auditRepositories } from "./audit";
 import { deviceRepositories } from "./devices";
+import { passkeyRepositories } from "./passkeys";
 
 import { profileRepositories } from "./profiles";
 
@@ -185,7 +186,19 @@ export function repositories(binding: D1Database, scope: WorkspaceScope) {
   return {
     audit: auditRepositories(binding, scope.workspaceId),
     devices: deviceRepositories(binding, scope.workspaceId),
+    passkeys: passkeyRepositories(binding, scope.workspaceId),
     ownerSessions: {
+      remove: (idHash: string) =>
+        write(async () => {
+          await db
+            .delete(ownerSessions)
+            .where(
+              and(
+                eq(ownerSessions.workspaceId, workspaceId),
+                eq(ownerSessions.idHash, idHash),
+              ),
+            );
+        }),
       /** Stores a session and drops the workspace's expired ones. */
       create: (
         session: { idHash: string; credentialId: string; expiresAt: number },

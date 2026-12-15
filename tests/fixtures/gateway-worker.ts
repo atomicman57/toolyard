@@ -6,6 +6,7 @@ import {
 } from "../../apps/gateway/src/app";
 import production from "../../apps/gateway/src/index";
 import { ownerCredential } from "../../apps/gateway/src/owner";
+import { ownerPasskeys } from "../../apps/gateway/src/passkeys";
 import { core } from "../../packages/core/src/index";
 import { workspaceScope } from "../../packages/db/src/index";
 import { syntheticEgress } from "./egress";
@@ -36,6 +37,11 @@ export default {
       application = createGateway({
         scope: workspaceScope("workspace-a"),
         audit: env.AUDIT === "on",
+        ownerRoutes: ownerPasskeys(
+          "https://gateway.test",
+          ownerCredential(OWNER_TOKEN_HASH),
+          "workspace-a",
+        ),
         toolLimits: true,
         ...(env.APPROVALS ? { approvals: { holdMs: 0 } } : {}),
         // Registry mode wherever the suite binds the coordinator.
