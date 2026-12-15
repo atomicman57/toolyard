@@ -1,4 +1,4 @@
-import { hashApiKey } from "./keys";
+import { hashApiKey, sameHash } from "./keys";
 
 export { hashApiKey } from "./keys";
 
@@ -673,7 +673,7 @@ export function createGateway(dependencies: GatewayDependencies) {
       !token ||
       !device ||
       device.revokedAt !== null ||
-      (await hashApiKey(token)) !== device.tokenHash
+      !sameHash(await hashApiKey(token), device.tokenHash)
     )
       return unauthorized(context, bucket);
     const stub = context.env.CONNECTORS.get(

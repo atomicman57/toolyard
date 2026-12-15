@@ -1,5 +1,5 @@
 import type { repositories } from "@toolyard/db";
-import { hashApiKey } from "./keys";
+import { hashApiKey, sameHash } from "./keys";
 
 type ScopedRepositories = ReturnType<typeof repositories>;
 const TOKEN = /^tyo_[A-Za-z0-9_-]{43}$/;
@@ -25,11 +25,7 @@ export function ownerCredential(tokenHash: string): Owner {
     credentialId: hashApiKey(`toolyard-owner-session:${tokenHash}`),
     verify: async (token) => {
       if (!token || !TOKEN.test(token)) return false;
-      const presented = await hashApiKey(token);
-      let difference = 0;
-      for (let index = 0; index < tokenHash.length; index++)
-        difference |= presented.charCodeAt(index) ^ tokenHash.charCodeAt(index);
-      return difference === 0;
+      return sameHash(await hashApiKey(token), tokenHash);
     },
   };
 }

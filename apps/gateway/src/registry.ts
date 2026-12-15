@@ -698,6 +698,15 @@ export class RegistryCoordinator {
               { error: "server_limit" },
               { status: 409, headers },
             );
+          // Devices are revoked through this same queue, so the check can't go stale.
+          if (body.transport === "connector") {
+            const device = await repo.devices.get(body.connectorId ?? "");
+            if (!device || device.revokedAt !== null)
+              return Response.json(
+                { error: "unknown_device" },
+                { status: 400, headers },
+              );
+          }
           // Explicit fields only; no workspace or secret can be supplied by a caller.
           await repo.servers.create({
             id: body.id,
