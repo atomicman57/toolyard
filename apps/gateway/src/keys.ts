@@ -6,3 +6,11 @@ export async function hashApiKey(key: string): Promise<string> {
     "",
   );
 }
+
+/** Compares two stored or computed SHA-256 hex digests without an early exit. */
+export function sameHash(left: string, right: string): boolean {
+  let difference = left.length ^ right.length;
+  for (let index = 0; index < left.length; index++)
+    difference |= left.charCodeAt(index) ^ right.charCodeAt(index);
+  return difference === 0;
+}

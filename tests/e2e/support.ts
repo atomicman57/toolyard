@@ -122,7 +122,10 @@ export async function e2eSandbox(
       return agent;
     },
     /** An official SDK client, initialized with this agent key. */
-    async connect(key: string): Promise<Client> {
+    async connect(
+      key: string,
+      headers: Record<string, string> = {},
+    ): Promise<Client> {
       const client = new Client(
         { name: "local-e2e-agent", version: "0.0.0" },
         { versionNegotiation: { mode: "auto" } },
@@ -130,7 +133,9 @@ export async function e2eSandbox(
       clients.push(client);
       await client.connect(
         new StreamableHTTPClientTransport(new URL("https://gateway.test/mcp"), {
-          requestInit: { headers: { Authorization: `Bearer ${key}` } },
+          requestInit: {
+            headers: { ...headers, Authorization: `Bearer ${key}` },
+          },
           fetch: localFetch,
         }),
       );

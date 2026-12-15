@@ -1,8 +1,11 @@
 import { chmod, lstat, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { CLIENTS, clientConfig } from "../packages/cli/src/config";
+import { stdioBridge } from "../packages/cli/src/stdio";
 import { readPrivate, writePrivate } from "../packages/cli/src/storage";
 
 it.each(CLIENTS)(
@@ -22,6 +25,26 @@ it.each([
 ])("refuses a noncanonical origin %s", (origin) =>
   expect(() => clientConfig("codex", origin)).toThrow(),
 );
+it("never follows a redirect with the agent key", async () => {
+  const paths: string[] = [];
+  const server = createServer((request, response) => {
+    paths.push(request.url ?? "");
+    response.writeHead(307, { Location: "/elsewhere" }).end();
+  });
+  await new Promise<void>((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve()),
+  );
+  try {
+    const { port } = server.address() as AddressInfo;
+    await expect(
+      stdioBridge(`http://127.0.0.1:${port}/mcp`, `ty_test_${"a".repeat(43)}`),
+    ).rejects.toThrow();
+    expect(paths.length).toBeGreaterThan(0);
+    expect(paths).not.toContain("/elsewhere");
+  } finally {
+    server.close();
+  }
+});
 it("stores private credentials atomically and rejects symlinks or world-readable files", async () => {
   const directory = await mkdtemp(join(tmpdir(), "toolyard-private-"));
   try {

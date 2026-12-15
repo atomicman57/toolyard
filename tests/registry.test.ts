@@ -377,6 +377,7 @@ describe("registry review follow-ups", () => {
         .status,
     ).toBe(200);
     expect(await risk()).toBe("money");
+    expect(sandbox.logs.join("\n")).toContain("registry.tool.risk_changed");
     await repo.catalog.sync("fake", [], Date.now());
     expect(await risk()).toBeUndefined();
     await admin("/servers/fake/sync");

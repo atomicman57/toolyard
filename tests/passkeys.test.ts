@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { repositories, workspaceScope } from "../packages/db/src/index";
+import { MAX_CHALLENGES } from "../packages/db/src/passkeys";
 import { OWNER_TOKEN } from "./fixtures/owner";
 import { ownerBrowser } from "./oauth-browser";
 import { registryHarness } from "./registry-harness";
@@ -60,4 +62,49 @@ it("removes the stored session on logout, including replay of a copied cookie", 
     (await sandbox.raw("/owner/session", { headers: { Cookie: cookie } }))
       .status,
   ).toBe(401);
+});
+it("answers 429 without options or a cookie once challenges run out", async () => {
+  const ask = () =>
+    sandbox.raw("/owner/authentication/options", {
+      method: "POST",
+      headers: { Origin: "https://gateway.test" },
+      body: "{}",
+    });
+  const repo = repositories(sandbox.db, workspaceScope("workspace-a"));
+  const hash = (index: number) => index.toString(16).padStart(64, "0");
+  const open = (index: number) =>
+    repo.passkeys.challenge(
+      hash(index),
+      "synthetic",
+      "challenge",
+      "authentication",
+      Date.now() + 60_000,
+    );
+  for (let index = 0; index < MAX_CHALLENGES; index++) await open(index);
+  expect(await open(MAX_CHALLENGES)).toBe(false);
+  const refused = await ask();
+  expect(refused.status).toBe(429);
+  expect(refused.headers.get("Retry-After")).toBe("60");
+  expect(refused.headers.get("Set-Cookie")).toBeNull();
+  expect(await refused.json()).toEqual({ error: "too_many_challenges" });
+  expect(
+    await repo.passkeys.consume(hash(0), "synthetic", "authentication"),
+  ).toEqual({ challenge: "challenge" });
+  expect((await ask()).status).toBe(200);
+});
+it("stores only a public key's own bytes when it is a view of a larger buffer", async () => {
+  const repo = repositories(sandbox.db, workspaceScope("workspace-a"));
+  const whole = new Uint8Array([9, 9, 1, 2, 3, 9]);
+  await repo.passkeys.add(
+    {
+      id: "synthetic-view",
+      publicKey: whole.subarray(2, 5),
+      counter: 0,
+      transports: "[]",
+    },
+    "synthetic",
+  );
+  expect(
+    (await repo.passkeys.get("synthetic-view", "synthetic"))?.publicKey,
+  ).toEqual(new Uint8Array([1, 2, 3]));
 });
