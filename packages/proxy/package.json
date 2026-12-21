@@ -15,8 +15,8 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@modelcontextprotocol/client": "2.4.0",
-    "ipaddr.js": "2.3.0",
+    "@modelcontextprotocol/client": "2.6.0",
+    "ipaddr.js": "2.5.0",
     "@toolyard/url": "workspace:*"
   }
 }
