@@ -14,7 +14,7 @@
     "@toolyard/config": "workspace:*"
   },
   "dependencies": {
-    "ipaddr.js": "2.3.0"
+    "ipaddr.js": "2.5.0"
   },
   "license": "MIT"
 }
